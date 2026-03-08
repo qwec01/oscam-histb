@@ -365,6 +365,23 @@ static int32_t get_prov_index(struct s_reader *rdr, const uint8_t *provid)
 }
 
 // CDS seca2/3 solution
+
+/** AI生成注释
+ * @brief 处理 Seca 加密控制消息 (ECM) 请求并生成控制字 (CW)
+ * 
+ * 该函数负责处理来自客户端的 ECM 请求，通过与 Seca 智能卡通信获取解扰所需的控制字。
+ * 支持多种 Seca 加密类型（Seca2、Nagra/Mediaguard3）的识别和处理，包括提供者验证、
+ * 密钥管理、令牌处理以及错误恢复机制。
+ * 
+ * @param reader [in] 读卡器结构体指针，包含卡片类型、提供者信息、会话数据等配置
+ * @param er [in] ECM 请求结构体指针，包含原始的 ECM 数据包的 ecmmember 数组
+ * @param ea [out] ECM 应答结构体指针，用于返回生成的控制字和日志信息
+ * 
+ * @return 成功返回 OK，失败返回 ERROR 或 E_CORRUPT
+ *         - OK: 成功获取有效的控制字
+ *         - ERROR: 处理失败（提供者未找到、已过期、卡片响应错误等）
+ *         - E_CORRUPT: 检测到伪造的 ECM 请求
+ */
 static int32_t seca_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, struct s_ecm_answer *ea)
 {
 	// provid006A=CDS NL uses seca2 and nagra/mediaguard3 crypt on same caid/provid only ecmpid is different
