@@ -73,6 +73,13 @@ static int32_t pcsc_init(struct s_reader *pcsc_reader)
 		// here we need to list the pcsc readers and get the name from there,
 		// the pcsc_reader->device should contain the pcsc_reader number
 		// and after the actual device name is copied in crdr_data->pcsc_name .
+		/*CN:
+		* 这段代码注释说明了 PCSC 读卡器的初始化流程：
+		* 列出读卡器：需要枚举系统中所有可用的 PCSC 读卡器
+		* 获取名称：从读卡器列表中获取读卡器名称
+		* 编号存储：pcsc_reader->device 字段应包含读卡器编号
+		* 名称复制：实际的设备名称会被复制到 crdr_data->pcsc_name 字段中
+		*/
 		rv = SCardListReaders(crdr_data->hContext, NULL, NULL, &dwReaders);
 		if(rv != SCARD_S_SUCCESS)
 		{
@@ -90,6 +97,9 @@ static int32_t pcsc_init(struct s_reader *pcsc_reader)
 		}
 		/* Extract readers from the null separated string and get the total
 		 * number of readers
+		 * CN
+		 * 从一个以 null（空字符）分隔的字符串中提取读卡器信息
+		 * 同时获取读卡器的总数量
 		 */
 		nbReaders = 0;
 		ptr = mszReaders;

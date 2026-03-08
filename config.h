@@ -1,6 +1,6 @@
 #ifndef CONFIG_H_
 #define CONFIG_H_
-
+#define WITH_PCSC 1 //强制使用PCSC
 #define WEBIF 1
 #define WEBIF_LIVELOG 1
 #define WEBIF_JQUERY 1
