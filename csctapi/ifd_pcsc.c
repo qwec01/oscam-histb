@@ -237,6 +237,24 @@ static int32_t pcsc_do_api(struct s_reader *pcsc_reader, const uint8_t *buf, uin
 
 }
 
+/**
+ * @brief PCSC 激活卡片并获取 ATR（Answer To Reset）数据
+ * 
+ * 该函数通过 PC/SC 接口重置智能卡，获取卡片的 ATR 数据，
+ * 并将 ATR 信息保存到读取器结构中。
+ * 
+ * @param pcsc_reader 指向读卡器结构的指针，包含 PCSC 相关的数据和状态
+ * @param atr 输出参数，用于存储获取到的 ATR 数据缓冲区
+ * @param atr_size 输出参数，指向存储 ATR 数据长度的变量
+ * 
+ * @return 成功返回 OK，失败返回 ERROR
+ * 
+ * @note 函数执行流程：
+ *       1. 重置卡片连接
+ *       2. 获取卡片协议类型（T=0 或 T=1）
+ *       3. 读取卡片 ATR 数据
+ *       4. 保存 ATR 到读取器结构并记录日志
+ */
 static int32_t pcsc_activate_card(struct s_reader *pcsc_reader, uint8_t *atr, uint16_t *atr_size)
 {
 	struct pcsc_data *crdr_data = pcsc_reader->crdr_data;
@@ -251,7 +269,7 @@ static int32_t pcsc_activate_card(struct s_reader *pcsc_reader, uint8_t *atr, ui
 
 	rdr_log_dbg(pcsc_reader, D_DEVICE, "PCSC resetting card in (%s) with handle %" PRIuPTR, crdr_data->pcsc_name, (uintptr_t)crdr_data->hCard);
 	rv = SCardReconnect(crdr_data->hCard, SCARD_SHARE_EXCLUSIVE, SCARD_PROTOCOL_T0 | SCARD_PROTOCOL_T1,  SCARD_RESET_CARD, &crdr_data->dwActiveProtocol);
-
+	// 检查卡片重置操作是否成功
 	if(rv != SCARD_S_SUCCESS)
 	{
 		rdr_log_dbg(pcsc_reader, D_DEVICE, "ERROR: PCSC failed to reset card (%lx)", (unsigned long)rv);
@@ -263,13 +281,14 @@ static int32_t pcsc_activate_card(struct s_reader *pcsc_reader, uint8_t *atr, ui
 
 	rdr_log_dbg(pcsc_reader, D_DEVICE, "PCSC getting ATR for card in (%s)", crdr_data->pcsc_name);
 	rv = SCardStatus(crdr_data->hCard, NULL, &dwReaderLen, &dwState, &crdr_data->dwActiveProtocol, pbAtr, &dwAtrLen);
+	// 成功获取 ATR 数据，保存到输出参数和读取器结构
 	if(rv == SCARD_S_SUCCESS)
 	{
 		rdr_log_dbg(pcsc_reader, D_DEVICE, "PCSC Protocol (T=%d)", (crdr_data->dwActiveProtocol == SCARD_PROTOCOL_T0 ? 0 :  1));
 		memcpy(atr, pbAtr, dwAtrLen);
 		*atr_size = dwAtrLen;
 
-		rdr_log(pcsc_reader, "ATR: %s", cs_hexdump(1, (uint8_t *)pbAtr, dwAtrLen, tmp, sizeof(tmp)));
+		rdr_log(pcsc_reader, "ATR: %s", cs_hexdump(1, (uint8_t *)pbAtr, dwAtrLen, tmp, sizeof(tmp)));	//在log中显示ATR
 		memcpy(pcsc_reader->card_atr, pbAtr, dwAtrLen);
 		pcsc_reader->card_atr_length = dwAtrLen;
 		return OK;

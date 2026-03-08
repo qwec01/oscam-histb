@@ -762,6 +762,32 @@ static int32_t GetDataType(struct s_reader *reader, uint8_t dt, int32_t len)
 	return result;
 }
 
+/*
+ * nagra2_card_init - Nagra2 卡片初始化函数
+ * 
+ * 功能说明:
+ *   该函数负责检测和初始化不同类型的 Nagra 智能卡，包括原生 Nagra 卡、Tiger 卡、
+ *   Nagra3 NA 卡以及通过 Irdeto 或 Seca 隧道传输的 Nagra 卡。函数会识别卡片类型，
+ *   执行相应的握手协议，获取卡片信息（如 ROM 版本、序列号等），并协商会话密钥。
+ * 
+ * 参数说明:
+ *   reader  - [in/out] 指向 s_reader 结构的指针，包含读卡器和卡片的相关信息
+ *             初始化过程中会填充 reader->rom、reader->irdId、reader->hexserial 等字段
+ *   newatr  - [in] 指向 ATR 结构的指针，包含卡片的应答复位数据
+ * 
+ * 返回值说明:
+ *   OK    - 卡片初始化成功
+ *   ERROR - 卡片初始化失败（卡片类型不匹配、命令执行失败、内存分配失败等）
+ * 
+ * 处理流程:
+ *   1. 初始化变量和缓冲区，清除权限信息
+ *   2. 根据 ATR 数据检测卡片类型（Nagra3 NA、原生 Nagra、Tiger、Irdeto 隧道、Seca 隧道）
+ *   3. 对不同类型的卡片执行特定的初始化流程
+ *   4. 分配系统数据结构并设置卡片类型标志
+ *   5. 获取卡片序列号、数据类型信息（DT01、IRDINFO、CAMDATA 等）
+ *   6. 协商会话密钥
+ *   7. 完成初始化，准备接收请求
+ */
 static int32_t nagra2_card_init(struct s_reader *reader, ATR *newatr)
 {
 	get_atr;
@@ -834,7 +860,14 @@ static int32_t nagra2_card_init(struct s_reader *reader, ATR *newatr)
 #ifdef READER_NAGRA_MERLIN
 		!reader->cak7_mode &&
 #endif
-		reader->detect_seca_nagra_tunneled_card && memcmp(atr + 7, "pp", 2) == 0 && ((atr[9]&0x0F) >= 10))
+		reader->detect_seca_nagra_tunneled_card && memcmp(atr + 7, "pp", 2) == 0 && ((atr[9]&0x0F) >= 10))	//歌华天坛卡初始化走的这
+	/* 
+	* 检测条件：检查 ATR 数据是否包含"pp"标识且版本号>=10（歌华天坛卡）
+	* 内存分配：为 Nagra 层数据结构分配内存
+	* 握手测试：尝试初始化 Nagra 层，验证响应是否为 0x61 0x10
+	* 读取 Nagra ATR：获取 ROM 版本信息并记录日志
+	* 切换回 SeCA：重新激活 SeCA 层，恢复原始状态 
+	*/
 	{
 		rdr_log(reader, "detect seca/nagra tunneled card");
 
