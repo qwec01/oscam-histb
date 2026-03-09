@@ -305,6 +305,7 @@ static int32_t tongfang_card_init(struct s_reader *reader, ATR *newatr)
 	}
 	else
 	{
+		//歌华4K卡初始化时报这个错误↓
 		rdr_log(reader, "error: NTIC%c card not support yet!", atr[8]);
 		return ERROR;
 	}
@@ -332,6 +333,38 @@ D9 3C EE 51 CD 6E 70 A2 EC 71 FF 0F D6 E8 52 D6
 69 C2 7F 07 0F 83 02 09 00 01 00 01 B5 AC C0 8D
 7A B0 65
 */
+/**
+ * @brief 处理同方 ECM(授权控制信息)请求，获取控制字(CW)
+ * 
+ * 该函数负责处理来自客户端的 ECM 请求，通过智能卡进行解密运算，
+ * 最终获取用于解扰的控制字。支持同方 CAS 版本 3 的加密处理。
+ * 
+ * @param reader 读卡器结构体指针，包含读卡器配置和状态信息
+ *                - reader->tongfang_version: 同方 CAS 版本号
+ *                - reader->tongfang3_commkey: 版本 3 通信密钥
+ * @param er ECM 请求结构体指针，包含原始 ECM 数据
+ *           - er->ecm: ECM 数据缓冲区
+ *           - er->ecmlen: ECM 数据长度
+ * @param ea ECM 响应结构体指针，用于存储返回的控制字
+ *           - ea->cw: 控制字输出缓冲区(16 字节)
+ * 
+ * @return 操作状态码
+ *         - OK: 成功获取有效的控制字
+ *         - ERROR: 处理过程中出现错误，包括:
+ *                  * ECM 数据长度校验失败
+ *                  * ECM 数据格式无效
+ *                  * 卡片通信失败
+ *                  * 返回数据长度不足
+ *                  * 控制字校验失败
+ * 
+ * @note 函数执行流程:
+ *       1. 验证 ECM 数据长度和格式
+ *       2. 定位并提取有效的 ECM 命令
+ *       3. 发送命令到智能卡并读取响应
+ *       4. 解析返回数据获取控制字
+ *       5. 对版本 3 CAS 进行 DES 加密处理
+ *       6. 验证控制字有效性
+ */
 static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, struct s_ecm_answer *ea)
 {
 	uint8_t ecm_buf[512];	//{0x80,0x3a,0x00,0x01,0x53};
@@ -348,19 +381,19 @@ static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, s
 	uint32_t cas_version = reader->tongfang_version & 0x00FFFFL;
 
 	def_resp;
-
+	// 记录 ECM 原始数据用于调试
 	if(cs_malloc(&tmp, er->ecmlen * 3 + 1))
 	{
 		rdr_log_dbg(reader, D_IFD, "ECM: %s", cs_hexdump(1, er->ecm, er->ecmlen, tmp, er->ecmlen * 3 + 1));
 		NULLFREE(tmp);
 	}
-
+	// 验证 SCT 包长度是否合法
 	if((ecm_len = check_sct_len(er->ecm, 3)) < 0)
 	{
 		rdr_log(reader, "error: check_sct_len failed, smartcard section too long %d > %zd", SCT_LEN(er->ecm), sizeof(er->ecm) - 3);
 		return ERROR;
 	}
-
+	// 在 ECM 数据中搜索有效的命令起始位置(特征码：0x80 0x3a)
 	for(i = 0; i < ecm_len; i++)
 	{
 		if ((i < (ecm_len - 1)) && (er->ecm[i] == 0x80) && (er->ecm[i + 1] == 0x3a) && (er->ecm[i + 2] == er->ecm[5]) && (er->ecm[i + 3] == er->ecm[6]))
@@ -373,7 +406,7 @@ static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, s
 		rdr_log(reader, "error: invalid ecm data...");
 		return ERROR;
 	}
-
+	// 计算需要写入卡片的命令长度
 	write_len = er->ecm[i + 4] + 5;
 	if(write_len > (sizeof(ecm_buf)))
 	{
@@ -383,9 +416,10 @@ static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, s
 			return ERROR;
 		}
 	}
-
+	// 复制 ECM 命令并转换为卡片命令格式
 	memcpy(ecm_cmd, er->ecm + i, write_len);
 	write_cmd(ecm_cmd, ecm_cmd + 5);
+	// 解析卡片返回的响应长度
 	if((cta_lr - 2) >= 2)
 	{
 		read_size = cta_res[1];
@@ -412,13 +446,13 @@ static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, s
 	{
 		NULLFREE(ecm_cmd);
 	}
-
+	// 验证读取数据长度是否超出缓冲区范围
 	if(read_size > sizeof(data))
 	{
 		rdr_log(reader, "error: read_size is bigger than sizeof data.(%zd>%zd)", read_size, sizeof(data));
 		return ERROR;
 	}
-
+	// 从卡片读取实际数据
 	data_len = tongfang_read_data(reader, read_size, data, &status);
 	if(data_len < 23)
 	{
@@ -426,7 +460,7 @@ static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, s
 		rdr_log(reader, "error: card return cw data failed, return data len=%zd(ECM:%s).", data_len, cs_hexdump(1, er->ecm, er->ecmlen, ecm_string, sizeof(ecm_string)));
 		return ERROR;
 	}
-
+	// 根据 ECM 类型提取控制字 (奇偶密钥处理方式不同)
 	if(!(er->ecm[0] & 0x01))
 	{
 		memcpy(ea->cw, data + 8, 16);
@@ -436,14 +470,14 @@ static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, s
 		memcpy(ea->cw, data + 16, 8);
 		memcpy(ea->cw + 8, data + 8, 8);
 	}
-
+	// CN：验证控制字有效性 (全零表示无效，可能是 boxid 错误导致)
 	// All zeroes is no valid CW, can be a result of wrong boxid
 	if(!cw_is_valid(ea->cw) || !cw_is_valid(ea->cw + 8))
 	{
 		rdr_log(reader,"error: cw is invalid.");
 		return ERROR;
 	}
-
+	// 对 CAS 版本 3 的控制字进行 DES 加密处理
 	if(cas_version == 3)
 	{
 		des_ecb_encrypt(ea->cw, reader->tongfang3_commkey, 8);
