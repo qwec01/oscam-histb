@@ -685,8 +685,11 @@ static int32_t tongfang_card_info(struct s_reader *reader)
 
 	for(i = 0; i < 4; i++)
 	{
-		if(((cta_res[i * 2] != 0xFF) || (cta_res[i * 2 + 1] != 0xFF)) && ((cta_res[i * 2] != 0x00) || (cta_res[i * 2 + 1] != 0x00)))
+		if((cta_res[i * 2] != 0xFF) || (cta_res[i * 2 + 1] != 0xFF))
 		{
+			const int32_t default_provider =
+				(cta_res[i * 2] == 0x00) &&
+				(cta_res[i * 2 + 1] == 0x00);
 			int j;
 			int found = 0;
 			for(j = 0; j < reader->nprov; j++)
@@ -704,7 +707,10 @@ static int32_t tongfang_card_info(struct s_reader *reader)
 			}
 
 			memcpy(&reader->prid[reader->nprov][2], cta_res + i * 2, 2);
-			rdr_log(reader, "Provider:%06X", b2i(2, cta_res + i * 2));
+			if(!default_provider)
+			{
+				rdr_log(reader, "Provider:%06X", b2i(2, cta_res + i * 2));
+			}
 			reader->nprov ++;
 		}
 	}
@@ -713,6 +719,11 @@ static int32_t tongfang_card_info(struct s_reader *reader)
 
 	for(i = 0; i < reader->nprov; i++)
 	{
+		const int32_t default_provider =
+			(reader->prid[i][2] == 0x00) &&
+			(reader->prid[i][3] == 0x00);
+		int32_t data_len;
+
 		get_subscription_cmd[2] = reader->prid[i][2];
 		get_subscription_cmd[3] = reader->prid[i][3];
 		write_cmd(get_subscription_cmd, get_subscription_cmd + 5);
@@ -720,16 +731,26 @@ static int32_t tongfang_card_info(struct s_reader *reader)
 		{
 			continue;
 		}
-		if((3 > tongfang_read_data(reader, cta_res[cta_lr - 1], data, &status)) || (status != 0x9000))
+		data_len = tongfang_read_data(reader, cta_res[cta_lr - 1], data,
+				&status);
+		if(data_len < 3 || status != 0x9000)
 		{
 			continue;
 		}
 
 		uint16_t count = data[2];
+		if(count > (data_len - 3) / 13)
+		{
+			rdr_log(reader,
+					"rejecting truncated Tongfang subscription list "
+					"(%d records, %d bytes).",
+					count, data_len);
+			continue;
+		}
 		int j;
 		for(j = 0; j < count; j++)
 		{
-			if(!data[j * 13 + 4])
+			if(!data[j * 13 + 4] && !default_provider)
 			{
 				continue;
 			}
