@@ -18,6 +18,23 @@
 #define OK      0
 #define ERROR 1
 
+/* Linux serial core ISO7816 ABI, kept local for older cross-toolchain headers. */
+struct linux_serial_iso7816
+{
+	uint32_t flags;
+	uint32_t tg;
+	uint32_t sc_fi;
+	uint32_t sc_di;
+	uint32_t clk;
+	uint32_t reserved[5];
+};
+
+#define LINUX_SER_ISO7816_ENABLED	(1U << 0)
+#define LINUX_SER_ISO7816_T(t)		(((t) & 0x0f) << 4)
+#define LINUX_TIOCSISO7816		_IOWR('T', 0x43, struct linux_serial_iso7816)
+#define LINUX_TTYSCI_PREFIX		"/dev/ttySCI"
+#define LINUX_DEFAULT_CARD_CLOCK		5000000U
+
 struct sr_data
 {
 	uint8_t old_reset;
@@ -30,16 +47,118 @@ struct sr_data
 	uint32_t EGT;
 	unsigned char P;
 	unsigned char I;
+	bool iso7816_configured;
+	struct linux_serial_iso7816 iso7816;
 };
+
+static bool Sci_UsesSerialIso7816(const struct s_reader *reader)
+{
+	return !strncmp(reader->device, LINUX_TTYSCI_PREFIX,
+			sizeof(LINUX_TTYSCI_PREFIX) - 1);
+}
+
+static uint32_t Sci_Iso7816CardClock(const struct s_reader *reader)
+{
+	uint32_t clock = reader->mhz ? reader->mhz * 10000U :
+		LINUX_DEFAULT_CARD_CLOCK;
+
+	if(clock < 1000000U) { clock = 1000000U; }
+	if(clock > 5000000U) { clock = 5000000U; }
+	return clock;
+}
+
+static int32_t Sci_ConfigureIso7816(struct s_reader *reader,
+		uint8_t protocol, uint32_t fi, uint32_t di, uint32_t guard_time)
+{
+	struct sr_data *crdr_data = reader->crdr_data;
+	struct linux_serial_iso7816 config;
+
+	if(protocol != ATR_PROTOCOL_TYPE_T0 && protocol != ATR_PROTOCOL_TYPE_T1)
+	{
+		rdr_log(reader, "Linux serial ISO7816 only supports T=0 and T=1, not T=%u", protocol);
+		return ERROR;
+	}
+
+	memset(&config, 0, sizeof(config));
+	config.flags = LINUX_SER_ISO7816_ENABLED | LINUX_SER_ISO7816_T(protocol);
+	config.tg = guard_time;
+	config.sc_fi = fi ? fi : 372;
+	config.sc_di = di ? di : 1;
+	config.clk = Sci_Iso7816CardClock(reader);
+	if(crdr_data && crdr_data->iso7816_configured &&
+		!memcmp(&crdr_data->iso7816, &config, sizeof(config)))
+	{
+		rdr_log_dbg(reader, D_IFD,
+			"Linux serial ISO7816 parameters unchanged; keeping the active card");
+		return OK;
+	}
+
+	if(ioctl(reader->handle, LINUX_TIOCSISO7816, &config) < 0)
+	{
+		rdr_log(reader, "ERROR: TIOCSISO7816 failed for %s (errno=%d %s)",
+			reader->device, errno, strerror(errno));
+		return ERROR;
+	}
+	if(crdr_data)
+	{
+		crdr_data->iso7816 = config;
+		crdr_data->iso7816_configured = true;
+	}
+
+	rdr_log_dbg(reader, D_IFD,
+		"Linux serial ISO7816: T=%u Fi=%u Di=%u guard=%u clock=%u Hz",
+		protocol, config.sc_fi, config.sc_di, config.tg, config.clk);
+	return OK;
+}
+
+static int32_t Sci_DisableIso7816(struct s_reader *reader)
+{
+	struct sr_data *crdr_data = reader->crdr_data;
+	struct linux_serial_iso7816 config;
+
+	memset(&config, 0, sizeof(config));
+	if(ioctl(reader->handle, LINUX_TIOCSISO7816, &config) < 0)
+	{
+		rdr_log(reader, "ERROR: disabling serial ISO7816 failed for %s (errno=%d %s)",
+			reader->device, errno, strerror(errno));
+		return ERROR;
+	}
+	if(crdr_data)
+	{
+		memset(&crdr_data->iso7816, 0, sizeof(crdr_data->iso7816));
+		crdr_data->iso7816_configured = false;
+	}
+	return OK;
+}
 
 static int32_t Sci_GetStatus(struct s_reader *reader, int32_t *status)
 {
+	if(Sci_UsesSerialIso7816(reader))
+	{
+		int32_t modem_bits = 0;
+
+		if(ioctl(reader->handle, TIOCMGET, &modem_bits) < 0)
+		{
+			rdr_log(reader, "ERROR: TIOCMGET failed for %s (errno=%d %s)",
+				reader->device, errno, strerror(errno));
+			return ERROR;
+		}
+		*status = !!(modem_bits & TIOCM_CAR);
+		return OK;
+	}
+
 	call (ioctl(reader->handle, IOCTL_GET_IS_CARD_PRESENT, status)<0);
 	return OK;
 }
 
 static int32_t Sci_Deactivate(struct s_reader *reader)
 {
+	if(Sci_UsesSerialIso7816(reader))
+	{
+		rdr_log(reader, "Deactivating Linux serial ISO7816 card");
+		return Sci_DisableIso7816(reader);
+	}
+
 	int32_t in = 0 ;
 	rdr_log(reader, "Deactivating card");
 	if (ioctl(reader->handle, IOCTL_GET_IS_CARD_PRESENT, &in)<0)
@@ -67,6 +186,16 @@ static int32_t Sci_Activate(struct s_reader *reader)
 {
 	rdr_log_dbg(reader, D_IFD, "Is card present?");
 	int32_t in = 0;
+	if(Sci_UsesSerialIso7816(reader))
+	{
+		/*
+		 * The CV200 controller reports DCD after ISO7816 startup.  The
+		 * startup and the definitive card check happen in Sci_Reset(),
+		 * where a missing card is reported as an ATR read failure.
+		 */
+		return OK;
+	}
+
 	if (ioctl(reader->handle, IOCTL_GET_IS_CARD_PRESENT, &in)<0)
 	{
 			rdr_log(reader, "Error:%s ioctl(IOCTL_GET_IS_CARD_PRESENT) failed.(%d:%s)", __FUNCTION__, errno, strerror(errno) );
@@ -270,6 +399,14 @@ static int32_t Sci_Read_ATR(struct s_reader *reader, ATR *atr)   // reads ATR on
 static int32_t Sci_Reset(struct s_reader *reader, ATR *atr)
 {
 	int32_t ret = ERROR;
+	if(Sci_UsesSerialIso7816(reader))
+	{
+		call(Sci_DisableIso7816(reader));
+		tcflush(reader->handle, TCIOFLUSH);
+		cs_sleepms(20);
+		call(Sci_ConfigureIso7816(reader, ATR_PROTOCOL_TYPE_T0, 372, 1, 0));
+		return Sci_Read_ATR(reader, atr);
+	}
 
 	SCI_PARAMETERS params;
 
@@ -421,6 +558,11 @@ static int32_t Sci_WriteSettings(struct s_reader *reader, unsigned char T, uint3
 
 static int32_t Sci_FastReset(struct s_reader *reader, ATR *atr)
 {
+	if(Sci_UsesSerialIso7816(reader))
+	{
+		return Sci_Reset(reader, atr);
+	}
+
 	struct sr_data *crdr_data = reader->crdr_data;
 	int8_t atr_ok = 1; // initiate atr in ERROR
 	uint32_t timeout = ATR_TIMEOUT;
@@ -494,11 +636,48 @@ static int32_t Sci_Init(struct s_reader *reader)
 		rdr_log(reader, "ERROR: Opening device %s (errno=%d %s)", reader->device, errno, strerror(errno));
 		return ERROR;
 	}
+	if(Sci_UsesSerialIso7816(reader))
+	{
+		struct termios tio;
+
+		if(tcgetattr(reader->handle, &tio) < 0)
+		{
+			rdr_log(reader, "ERROR: tcgetattr(%s) failed (errno=%d %s)",
+				reader->device, errno, strerror(errno));
+			close(reader->handle);
+			reader->handle = -1;
+			return ERROR;
+		}
+		cfmakeraw(&tio);
+		tio.c_cflag |= CREAD | CLOCAL;
+		tio.c_cc[VMIN] = 0;
+		tio.c_cc[VTIME] = 0;
+		if(tcsetattr(reader->handle, TCSANOW, &tio) < 0)
+		{
+			rdr_log(reader, "ERROR: tcsetattr(%s) failed (errno=%d %s)",
+				reader->device, errno, strerror(errno));
+			close(reader->handle);
+			reader->handle = -1;
+			return ERROR;
+		}
+	}
 
 	if(!reader->crdr_data && !cs_malloc(&reader->crdr_data, sizeof(struct sr_data)))
-		{ return ERROR; }
+	{
+		close(reader->handle);
+		reader->handle = -1;
+		return ERROR;
+	}
 	struct sr_data *crdr_data = reader->crdr_data;
 	crdr_data->old_reset = 1;
+	if(Sci_UsesSerialIso7816(reader) &&
+		Sci_ConfigureIso7816(reader, ATR_PROTOCOL_TYPE_T0, 372, 1, 0) != OK)
+	{
+		NULLFREE(reader->crdr_data);
+		close(reader->handle);
+		reader->handle = -1;
+		return ERROR;
+	}
 	reader->handle_nr = reader->handle + 1;
 	return OK;
 }
@@ -531,6 +710,12 @@ static int32_t Sci_Close(struct s_reader *reader)
 
 static int32_t sci_write_settings(struct s_reader *reader, struct s_cardreader_settings *s)
 {
+	if(Sci_UsesSerialIso7816(reader))
+	{
+		return Sci_ConfigureIso7816(reader, reader->protocol_type,
+			s->F, s->D, s->EGT);
+	}
+
 	if(reader->cardmhz > 2000)   // only for dreambox internal pll readers clockspeed can be set precise others like vu ignore it and work always at 4.5 Mhz
 	{
 		// P fixed at 5V since this is default class A card, and TB is deprecated
