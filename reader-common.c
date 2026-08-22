@@ -19,6 +19,19 @@
 extern const struct s_cardsystem *cardsystems[];
 extern char *RDR_CD_TXT[];
 
+static bool cardreader_is_transport_recovery(const struct s_reader *reader)
+{
+#ifdef READER_TONGFANG
+	extern const struct s_cardsystem reader_tongfang;
+
+	return reader->csystem == &reader_tongfang &&
+		reader->card_status == CARD_NEED_INIT;
+#else
+	(void)reader;
+	return false;
+#endif
+}
+
 int32_t check_sct_len(const uint8_t *data, int32_t off)
 {
 	int32_t len = SCT_LEN(data);
@@ -571,7 +584,9 @@ void cardreader_process_ecm(struct s_reader *reader, struct s_client *cl, ECM_RE
 		char buf[CS_SERVICENAME_SIZE];
 		rdr_log_dbg(reader, D_READER, "Error processing ecm for caid %04X, provid %06X, srvid %04X, servicename: %s",
 						er->caid, er->prid, er->srvid, get_servicename(cl, er->srvid, er->prid, er->caid, buf, sizeof(buf)));
-		ea.rc = E_NOTFOUND;
+		/* A local reader restart is transport recovery, not an ECM reject. */
+		ea.rc = cardreader_is_transport_recovery(reader) ?
+			E_TIMEOUT : E_NOTFOUND;
 		ea.rcEx = 0;
 		ICC_Async_DisplayMsg(reader, "Eer");
 	}
