@@ -1,5 +1,7 @@
 #define MODULE_LOG_PREFIX "work"
 
+#include <sched.h>
+
 #include "globals.h"
 #include "module-cacheex.h"
 #include "oscam-client.h"
@@ -18,6 +20,64 @@
 
 extern CS_MUTEX_LOCK system_lock;
 extern int32_t thread_pipe[2];
+
+static bool is_linux_sci_reader(const struct s_reader *reader)
+{
+	return reader && reader->typ == R_INTERNAL &&
+		strcmp(reader->device, "/dev/ttySCI0") == 0;
+}
+
+static void prioritize_linux_sci_reader(struct s_reader *reader)
+{
+	struct sched_param param = { .sched_priority = 10 };
+	int32_t rc;
+
+	/* The kernel SCI path is latency-sensitive between its three APDU phases.
+	 * Keep this limited to the Linux SCI reader and leave every other reader
+	 * on normal CFS. */
+	if(!is_linux_sci_reader(reader))
+		{ return; }
+
+	rc = pthread_setschedparam(pthread_self(), SCHED_RR, &param);
+	if(rc != 0)
+	{
+		rdr_log_dbg(reader, D_READER,
+				"SCI reader worker kept on CFS (SCHED_RR unavailable: %d)", rc);
+	}
+	else
+	{
+		rdr_log_dbg(reader, D_READER, "SCI reader worker uses SCHED_RR priority %d", param.sched_priority);
+		}
+}
+
+static void wait_for_linux_sci_job(struct s_client *cl,
+		struct s_reader *reader, time_t *next_health_check)
+{
+	time_t now = time(NULL);
+
+	/* The generic reader-check thread only services readers whose transient
+	 * worker exited. This reader deliberately keeps one worker alive, so run
+	 * the same health check here and retain the original reset job path. */
+	if(now >= *next_health_check)
+	{
+		*next_health_check = now + 1;
+		cardreader_do_checkhealth(reader);
+		return;
+	}
+
+	SAFE_MUTEX_LOCK(&cl->thread_lock);
+	if(!cl->kill && (!cl->joblist || ll_count(cl->joblist) == 0))
+		{ cl->thread_active = 2; }
+	SAFE_MUTEX_UNLOCK(&cl->thread_lock);
+
+	/* Bound latency even if OSCAM_SIGNAL_WAKEUP arrives before poll(). */
+	poll(NULL, 0, 20);
+
+	SAFE_MUTEX_LOCK(&cl->thread_lock);
+	if(cl->thread_active == 2)
+		{ cl->thread_active = 1; }
+	SAFE_MUTEX_UNLOCK(&cl->thread_lock);
+}
 
 struct job_data
 {
@@ -115,6 +175,7 @@ void *work_thread(void *ptr)
 	cl->thread_active = 1;
 
 	set_work_thread_name(data);
+	prioritize_linux_sci_reader(reader);
 
 	struct s_module *module = get_module(cl);
 	uint16_t bufsize = module->bufsize; // CCCam needs more than 1024bytes!
@@ -130,6 +191,7 @@ void *work_thread(void *ptr)
 	(void)dblvl;
 	uint8_t dcw[16];
 	int8_t restart_reader = 0;
+	time_t next_sci_health_check = 0;
 
 	while(cl->thread_active)
 	{
@@ -178,7 +240,15 @@ void *work_thread(void *ptr)
 				/* for serial client cl->pfd is file descriptor for serial port not socket
 				   for example: pfd=open("/dev/ttyUSB0"); */
 				if(!cl->pfd || module->listenertype == LIS_SERIAL)
-					{ break; }
+				{
+					if(is_linux_sci_reader(reader))
+					{
+						wait_for_linux_sci_job(cl, reader,
+								&next_sci_health_check);
+						continue;
+					}
+					break;
+				}
 
 				pfd[0].fd = cl->pfd;
 				pfd[0].events = POLLIN | POLLPRI;
