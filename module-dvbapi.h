@@ -452,7 +452,7 @@ typedef struct demux_s
 typedef struct s_streampid
 {
 	uint16_t         streampid;                          // pid of this stream
-	uint8_t          cadevice;                           // CA device used for descramlbing
+	uint16_t         cadevice;                           // CA device namespace used for descrambling
 	uint32_t         caindex;                            // index (slot) of the CA device used
 	uint64_t         activeindexers;                     // bitmask indexers if streampid enabled for index, bit is set
 	bool             use_des;                            // whether to use DES for descrambling this streampid
@@ -504,10 +504,10 @@ int32_t dvbapi_check_ecm_delayed_delivery(int32_t demux_id, ECM_REQUEST *er);
 int32_t dvbapi_get_filternum(int32_t demux_id, ECM_REQUEST *er, int32_t type);
 uint32_t dvbapi_ca_set_pid(int32_t demux_id, int32_t pid, int32_t stream_id, bool use_des, uint32_t msgid);
 void dvbapi_set_pid(int32_t demux_id, int32_t num, uint32_t idx, bool enable, bool use_des, uint32_t msgid);
-int8_t update_streampid_list(uint8_t cadevice, uint16_t pid, uint32_t idx, bool use_des);
-int8_t remove_streampid_from_list(uint8_t cadevice, uint16_t pid, uint32_t idx);
+int8_t update_streampid_list(uint16_t cadevice, uint16_t pid, uint32_t idx, bool use_des);
+int8_t remove_streampid_from_list(uint16_t cadevice, uint16_t pid, uint32_t idx);
 void disable_unused_streampids(int16_t demux_id);
-uint32_t is_ca_used(uint8_t cadevice, int32_t pid);
+uint32_t is_ca_used(uint16_t cadevice, int32_t pid);
 uint32_t count_active_indexers(void);
 uint16_t dvbapi_get_client_proto_version(void);
 const char *dvbapi_get_client_name(void);

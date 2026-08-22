@@ -388,6 +388,16 @@ static LLIST *ll_activestreampids; // list of all enabled streampids on ca devic
 static int32_t assoc_fd[MAX_ASSOC_FD]; // list of all client sockets
 static uint8_t ca_soft_csa[MAX_DEMUX] = {0};
 
+static uint16_t dvbapi_streampid_device(int32_t demux_id, uint8_t cadevice)
+{
+	if(cfg.dvbapi_boxtype == BOXTYPE_PC || cfg.dvbapi_boxtype == BOXTYPE_PC_NODMX)
+	{
+		return (uint16_t)demux[demux_id].adapter_index * CA_MAX + cadevice;
+	}
+
+	return cadevice;
+}
+
 bool is_dvbapi_usr(char *usr)
 {
 	return streq(cfg.dvbapi_usr, usr);
@@ -1733,7 +1743,8 @@ int32_t dvbapi_stop_filternum(int32_t demux_id, int32_t num, uint32_t msgid)
 								{
 									if(((demux[demux_id].ca_mask & (1 << j)) == (uint32_t) (1 << j)))
 									{
-										remove_streampid_from_list(j, pidtobestopped, idx);
+										remove_streampid_from_list(dvbapi_streampid_device(demux_id, j),
+												pidtobestopped, idx);
 										break;
 									}
 								}
@@ -2344,6 +2355,7 @@ void dvbapi_set_pid(int32_t demux_id, int32_t num, uint32_t idx, bool enable, bo
 {
 	int32_t i, currentfd;
 	uint16_t streampid = demux[demux_id].STREAMpids[num];
+	uint16_t list_cadevice;
 	uint32_t newidx = 0, curidx;
 	ca_pid_t ca_pid2;
 
@@ -2375,14 +2387,15 @@ void dvbapi_set_pid(int32_t demux_id, int32_t num, uint32_t idx, bool enable, bo
 				if(((demux[demux_id].ca_mask & (1 << i)) == (uint32_t) (1 << i)))
 				{
 					uint32_t action = 0;
+					list_cadevice = dvbapi_streampid_device(demux_id, i);
 					if(enable)
 					{
-						action = update_streampid_list(i, streampid, curidx, use_des);
+						action = update_streampid_list(list_cadevice, streampid, curidx, use_des);
 					}
 
 					if(!enable)
 					{
-						action = remove_streampid_from_list(i, streampid, curidx);
+						action = remove_streampid_from_list(list_cadevice, streampid, curidx);
 					}
 
 					if(action != NO_STREAMPID_LISTED && action != INVALID_STREAMPID_INDEX &&
@@ -2391,7 +2404,7 @@ void dvbapi_set_pid(int32_t demux_id, int32_t num, uint32_t idx, bool enable, bo
 					{
 						// removed last index of this streampid on ca? -> disable this pid with -1 on this ca
 						if((action == REMOVED_STREAMPID_LASTINDEX || action == FIRST_STREAMPID_INDEX)
-							&& (is_ca_used(i, streampid) == INDEX_INVALID))
+							&& (is_ca_used(list_cadevice, streampid) == INDEX_INVALID))
 						{
 							curidx = DVBAPI_INDEX_DISABLE;
 						}
@@ -2399,7 +2412,7 @@ void dvbapi_set_pid(int32_t demux_id, int32_t num, uint32_t idx, bool enable, bo
 						// removed index of streampid that is used to decode on ca -> get a fresh one
 						if(action == REMOVED_DECODING_STREAMPID_INDEX || action == FIRST_STREAMPID_INDEX)
 						{
-							newidx = is_ca_used(i, streampid); // get an active index for this pid and enable it on ca device
+							newidx = is_ca_used(list_cadevice, streampid); // get an active index for this pid and enable it on ca device
 							curidx = DVBAPI_INDEX_DISABLE;
 						}
 
@@ -2467,10 +2480,10 @@ void dvbapi_set_pid(int32_t demux_id, int32_t num, uint32_t idx, bool enable, bo
 									if(dvbapi_ioctl(currentfd, CA_SET_PID, &ca_pid2) == -1)
 									{
 										cs_log_dbg(D_TRACE | D_DVBAPI,"CA_SET_PID ioctl error (errno=%d %s)", errno, strerror(errno));
-										remove_streampid_from_list(i, ca_pid2.pid, INDEX_DISABLE_ALL);
+										remove_streampid_from_list(list_cadevice, ca_pid2.pid, INDEX_DISABLE_ALL);
 									}
 
-									uint32_t result = is_ca_used(i, 0); // check if in use by any pid
+									uint32_t result = is_ca_used(list_cadevice, 0); // check if in use by any pid
 									if(result == INDEX_INVALID)
 									{
 										cs_log_dbg(D_DVBAPI, "Demuxer %d close now unused CA%d device", demux_id, i);
@@ -7269,7 +7282,8 @@ void dvbapi_write_cw(int32_t demux_id, int32_t pid, int32_t stream_id, uint8_t *
 					write_cw = 0;
 					if(!demux[demux_id].ECMpids[pid].streams || ((demux[demux_id].ECMpids[pid].streams & (1 << j)) == (uint) (1 << j)))
 					{
-						usedidx = is_ca_used(i, demux[demux_id].STREAMpids[j]);
+						usedidx = is_ca_used(dvbapi_streampid_device(demux_id, i),
+								demux[demux_id].STREAMpids[j]);
 						if(usedidx != INDEX_INVALID)
 						{
 							if(idx != usedidx)
@@ -8662,7 +8676,7 @@ uint32_t dvbapi_ca_set_pid(int32_t demux_id, int32_t pid, int32_t stream_id, boo
 	return idx; // return ca index
 }
 
-int8_t update_streampid_list(uint8_t cadevice, uint16_t pid, uint32_t idx, bool use_des)
+int8_t update_streampid_list(uint16_t cadevice, uint16_t pid, uint32_t idx, bool use_des)
 {
 	struct s_streampid *listitem, *newlistitem;
 	LL_ITER itr;
@@ -8728,7 +8742,7 @@ int8_t update_streampid_list(uint8_t cadevice, uint16_t pid, uint32_t idx, bool 
 	return FIRST_STREAMPID_INDEX;
 }
 
-int8_t remove_streampid_from_list(uint8_t cadevice, uint16_t pid, uint32_t idx)
+int8_t remove_streampid_from_list(uint16_t cadevice, uint16_t pid, uint32_t idx)
 {
 	struct s_streampid *listitem;
 	int8_t removed = 0;
@@ -8821,13 +8835,14 @@ void disable_unused_streampids(int16_t demux_id)
 			{
 				continue; // ca is not used by this demuxer
 			}
+			uint16_t list_cadevice = dvbapi_streampid_device(demux_id, i);
 
 			LL_ITER itr;
 			itr = ll_iter_create(ll_activestreampids);
 
 			while((listitem = ll_iter_next(&itr)))
 			{
-				if(i != listitem->cadevice)
+				if(list_cadevice != listitem->cadevice)
 				{
 					continue; // ca doesn't match
 				}
@@ -8868,7 +8883,7 @@ void disable_unused_streampids(int16_t demux_id)
 				{
 					while((listitem = ll_iter_next(&itr)))
 					{
-						if(i != listitem->cadevice) // ca doesn't match
+						if(list_cadevice != listitem->cadevice) // ca doesn't match
 						{
 							continue;
 						}
@@ -8908,13 +8923,14 @@ void disable_unused_streampids(int16_t demux_id)
 			{
 				continue; // continue if ca is unused by this demuxer
 			}
+			uint16_t list_cadevice = dvbapi_streampid_device(demux_id, i);
 
 			LL_ITER itr;
 			itr = ll_iter_create(ll_activestreampids);
 
 			while((listitem = ll_iter_next(&itr)))
 			{
-				if(i != listitem->cadevice)
+				if(list_cadevice != listitem->cadevice)
 				{
 					continue; // ca doesn't match
 				}
@@ -8971,7 +8987,7 @@ void disable_unused_streampids(int16_t demux_id)
 				{
 					while((listitem = ll_iter_next(&itr)))
 					{
-						if(i != listitem->cadevice) // ca doesn't match
+						if(list_cadevice != listitem->cadevice) // ca doesn't match
 						{
 							continue;
 						}
@@ -9013,7 +9029,7 @@ void disable_unused_streampids(int16_t demux_id)
 	}
 }
 
-uint32_t is_ca_used(uint8_t cadevice, int32_t pid)
+uint32_t is_ca_used(uint16_t cadevice, int32_t pid)
 {
 	struct s_streampid *listitem;
 	LL_ITER itr;
