@@ -31,6 +31,79 @@ static int32_t tongfang_read_data(struct s_reader *reader, uint8_t size, uint8_t
 	return (cta_lr - 2);
 }
 
+static int32_t tongfang_log_paired_stbs(struct s_reader *reader)
+{
+	static const uint8_t query_cmd[] = {
+		0x80, 0x46, 0x00, 0x00, 0x04, 0x01, 0x00, 0x3A, 0x1E
+	};
+	uint8_t data[30] = { 0 };
+	uint16_t status = 0;
+	int32_t data_len = 0;
+	uint8_t paired_count = 0;
+	uint8_t readsize = 0;
+	int32_t i;
+	int32_t j;
+	def_resp;
+
+	write_cmd(query_cmd, query_cmd + 5);
+
+	if(cta_lr < 2)
+	{
+		rdr_log(reader, "error: querying paired Tongfang STBs returned no status.");
+		return ERROR;
+	}
+
+	status = (cta_res[cta_lr - 2] << 8) | cta_res[cta_lr - 1];
+	if(status == 0x9000 && cta_lr > 2)
+	{
+		data_len = cta_lr - 2;
+		if(data_len > (int32_t)sizeof(data))
+		{
+			data_len = sizeof(data);
+		}
+		memcpy(data, cta_res, data_len);
+	}
+	else if((status & 0xFF00) == 0x6000 ||
+			(status & 0xFF00) == 0x6100)
+	{
+		readsize = status & 0xFF;
+		if(readsize > sizeof(data))
+		{
+			rdr_log(reader,
+					"error: paired Tongfang STB response is too large (%u).",
+					readsize);
+			return ERROR;
+		}
+		data_len = tongfang_read_data(reader, readsize, data, &status);
+	}
+
+	if(status != 0x9000 || data_len < 0)
+	{
+		rdr_log(reader,
+				"error: querying paired Tongfang STBs failed (status 0x%04X).",
+				status);
+		return ERROR;
+	}
+
+	for(i = 0; i + 6 <= data_len && paired_count < 5; i += 6)
+	{
+		for(j = 0; j < 6; j++)
+		{
+			if(data[i + j] != 0)
+			{
+				paired_count++;
+				break;
+			}
+		}
+	}
+
+	rdr_log(reader,
+			"card reports %u paired Tongfang STB%s; IDs are intentionally not logged.",
+			paired_count, paired_count == 1 ? "" : "s");
+
+	return OK;
+}
+
 static int32_t tongfang_card_init(struct s_reader *reader, ATR *newatr)
 {
 	const uint8_t get_ppua_cmdv1[] = {0x00, 0xa4, 0x04, 0x00, 0x05, 0xf9, 0x5a, 0x54, 0x00, 0x06};
@@ -141,19 +214,31 @@ static int32_t tongfang_card_init(struct s_reader *reader, ATR *newatr)
 		{
 			if(reader->tongfang_boxid > 0)
 			{
-				memcpy(pairing_cmd + 5, boxID, 4);
+				memcpy(pairing_cmd + 5, boxID, sizeof(boxID));
 				write_cmd(pairing_cmd, pairing_cmd + 5);
 
-				if((cta_res[cta_lr - 2] != 0x90) || (cta_res[cta_lr - 1] != 0x00))
+				if((cta_res[cta_lr - 2] != 0x90) ||
+						(cta_res[cta_lr - 1] != 0x00))
 				{
-					rdr_log(reader, "error: this card pairing failed with the box, please check your boxid setting.");
-					//return ERROR;
+					rdr_log(reader,
+							"error: this card rejected the configured BoxID (status 0x%02X%02X).",
+							cta_res[cta_lr - 2], cta_res[cta_lr - 1]);
+				}
+				else
+				{
+					rdr_log(reader,
+							"Tongfang pairing succeeded with the configured BoxID.");
 				}
 			}
 			else
 			{
-				rdr_log(reader, "warning: the card pairing with some box.");
-				//return ERROR;
+				rdr_log(reader,
+						"card is paired with another STB; automatic PIN/BoxID guessing is disabled.");
+				if(tongfang_log_paired_stbs(reader) != OK)
+				{
+					rdr_log(reader,
+							"warning: paired STB information is unavailable; card initialization will continue.");
+				}
 			}
 		}
 		else
