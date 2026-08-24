@@ -301,7 +301,7 @@ void chk_services(char *labels, SIDTABS *sidtabs)
 	newsidok = newsidno = 0;
 	for(ptr = strtok_r(labels, ",", &saveptr1); ptr; ptr = strtok_r(NULL, ",", &saveptr1))
 	{
-		for(trim(ptr), i = 0, sidtab = cfg.sidtab; sidtab; sidtab = sidtab->next, i++)
+		for(trim(ptr), i = 0, sidtab = cfg.sidtab; sidtab && i < MAX_SIDBITS; sidtab = sidtab->next, i++)
 		{
 			if(!strcmp(sidtab->label, ptr)) { newsidok |= ((SIDTABBITS)1 << i); }
 			if((ptr[0] == '!') && (!strcmp(sidtab->label, ptr + 1))) { newsidno |= ((SIDTABBITS)1 << i); }
@@ -578,12 +578,13 @@ void chk_ecm_hdr_whitelist(char *value, ECM_HDR_WHITELIST *ecm_hdr_whitelist)
 		{
 			hdr_ptr = trim(hdr_ptr);
 			d.len = cs_strlen(hdr_ptr);
-			if (d.len / 2 > sizeof(d.header))
-				d.len = sizeof(d.header) * 2;
-			if (d.len > 1)
+			if (d.len > 1 && (d.len % 2) == 0)
 			{
-				key_atob_l(hdr_ptr, d.header, d.len);
-				ecm_hdr_whitelist_add(ecm_hdr_whitelist, &d);
+				if (d.len / 2 > sizeof(d.header))
+					d.len = sizeof(d.header) * 2;
+				memset(d.header, 0, sizeof(d.header));
+				if (key_atob_l(hdr_ptr, d.header, d.len) == 0)
+					ecm_hdr_whitelist_add(ecm_hdr_whitelist, &d);
 			}
 		}
 	}

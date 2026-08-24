@@ -103,7 +103,6 @@ static uint16_t cs_waittime = 60;
 char cs_tmpdir[200];
 CS_MUTEX_LOCK system_lock;
 CS_MUTEX_LOCK config_lock;
-CS_MUTEX_LOCK gethostbyname_lock;
 CS_MUTEX_LOCK clientlist_lock;
 CS_MUTEX_LOCK readerlist_lock;
 CS_MUTEX_LOCK fakeuser_lock;
@@ -867,6 +866,9 @@ static void init_machine_info(void)
 		cs_log("ERROR: uname call failed: %s", strerror(errno));
 	}
 
+	cs_log("Service/group limit for this build: %d entries (group_t=%d-bit, size=%zu, align=%zu)",
+		GROUP_BITS, GROUP_BITS, sizeof(group_t), (size_t)__alignof__(group_t));
+
 #if !defined(__linux__)
 	return;
 #endif
@@ -1580,11 +1582,10 @@ static void detect_valgrind(void)
 }
 
 #ifdef BUILD_TESTS
-extern void run_all_tests(void);
+extern int run_all_tests(void);
 __attribute__ ((noreturn)) static void run_tests(void)
 {
-	run_all_tests();
-	exit(0);
+	exit(run_all_tests() ? EXIT_FAILURE : EXIT_SUCCESS);
 }
 #else
 static void run_tests(void) { }
@@ -1731,6 +1732,7 @@ int32_t main(int32_t argc, char *argv[])
 {
 	fix_stacksize();
 
+	cs_inet_ntoa_init();
 	run_tests();
 	int32_t i, j;
 	prog_name = argv[0];
@@ -1821,7 +1823,6 @@ int32_t main(int32_t argc, char *argv[])
 	init_first_client();
 	cs_lock_create(__func__, &system_lock, "system_lock", 5000);
 	cs_lock_create(__func__, &config_lock, "config_lock", 10000);
-	cs_lock_create(__func__, &gethostbyname_lock, "gethostbyname_lock", 10000);
 	cs_lock_create(__func__, &clientlist_lock, "clientlist_lock", 5000);
 	cs_lock_create(__func__, &readerlist_lock, "readerlist_lock", 5000);
 	cs_lock_create(__func__, &fakeuser_lock, "fakeuser_lock", 5000);

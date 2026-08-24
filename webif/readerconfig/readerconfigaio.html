@@ -16,7 +16,7 @@
 			<TR><TD><A>Enable:</A></TD><TD><input name="enable" type="hidden" value="0"><input name="enable" type="checkbox" value="1" ##ENABLED##><label></label></TD></TR>
 			<TR><TD><A>Device:</A></TD><TD><input name="device" type="text" maxlength="127" value="##DEVICE##"></TD></TR>
 ##TPLREADERCONFIGIPV6BIT##
-			<TR><TD><A>Group:</A></TD><TD><input name="group" class="longer" type="text" maxlength="155" value="##GRP##"> Valid values 1-64</TD></TR>
+			<TR><TD><A>Group:</A></TD><TD><input name="group" class="longer" type="text" maxlength="##GROUPMAXINPUT##" value="##GRP##"> Valid values 1-##GROUPMAX##</TD></TR>
 			<TR><TD><A>Fallback:</A></TD><TD><input name="fallback" type="hidden" value="0"><input name="fallback" type="checkbox" value="1" ##FALLBACKCHECKED##><label></label></TD></TR>
 			<TR><TD><A>Fallback per caid:</A></TD><TD><textarea name="fallback_percaid" rows="3" class="bt">##FALLBACK_PERCAID##</textarea></TD></TR>
 ##TPLREADERCONFIGLBWEIGHT##
@@ -78,6 +78,7 @@
 						</TR>
 					</TABLE>
 				</TD>
+			</TR>
 			<TR><TD>Blockemm:</TD>
 				<TD CLASS="invisible">
 					<TABLE>
@@ -89,6 +90,7 @@
 						</TR>
 					</TABLE>
 				</TD>
+			</TR>
 			<TR><TD><A>Block EMM by Len:</A></TD><TD><input name="blockemm-bylen" type="text" maxlength="256" value="##BLOCKEMMBYLEN##"></TD></TR>
 ##READERCONFIGSIDINS##
 			<TR><TH COLSPAN="2">Reader specific settings for protocol ##PROTOCOL##</TH></TR>
