@@ -1,5 +1,6 @@
 #include "globals.h"
 #ifdef READER_TONGFANG
+#include "oscam-work.h"
 #include "reader-common.h"
 #include <time.h>
 
