@@ -28,3 +28,4 @@ tests.bin.debug
 # Patch files
 *.patch
 *.diff
+reader-tongfang.c.rej

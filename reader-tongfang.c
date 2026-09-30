@@ -18,6 +18,21 @@ static int32_t cw_is_valid(uint8_t *cw)
 	return ERROR;
 }
 
+static void tongfang_restart_reader(struct s_reader *reader, uint16_t status)
+{
+	/* Call only after transport failure or a malformed multi-APDU response. */
+	if(reader->card_status == CARD_NEED_INIT || !reader->client)
+	{
+		return;
+	}
+
+	rdr_log(reader,
+			"Tongfang ECM session failed (status 0x%04X); scheduling a reader reinitialization.",
+			status);
+	reader->card_status = CARD_NEED_INIT;
+	add_job(reader->client, ACTION_READER_RESTART, NULL, 0);
+}
+
 static int32_t tongfang_read_data(struct s_reader *reader, uint8_t size, uint8_t *cta_res, uint16_t *status)
 {
 	uint8_t read_data_cmd[] = {0x00, 0xc0, 0x00, 0x00, 0xff};
@@ -502,28 +517,50 @@ static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, s
 	}
 	// 复制 ECM 命令并转换为卡片命令格式
 	memcpy(ecm_cmd, er->ecm + i, write_len);
-	write_cmd(ecm_cmd, ecm_cmd + 5);
+	if(card_write(reader, ecm_cmd, ecm_cmd + 5, cta_res, &cta_lr))
+	{
+		if(ecm_cmd != ecm_buf)
+		{
+			NULLFREE(ecm_cmd);
+		}
+		rdr_log(reader, "error: card transport failed while submitting ECM.");
+		tongfang_restart_reader(reader, 0);
+		return ERROR;
+	}
 	// 解析卡片返回的响应长度
 	if((cta_lr - 2) >= 2)
 	{
 		read_size = cta_res[1];
 	}
-	else
+	else if(cta_lr >= 2)
 	{
-		if((cta_res[cta_lr - 2] & 0xf0) == 0x60)
+		status = (cta_res[cta_lr - 2] << 8) | cta_res[cta_lr - 1];
+		if(cta_res[cta_lr - 2] == 0x60 || cta_res[cta_lr - 2] == 0x61)
 		{
 			read_size = cta_res[cta_lr - 1];
 		}
 		else
 		{
-			char ecm_cmd_string[150];
-			rdr_log(reader, "error: card send parsing ecm command failed!(%s)", cs_hexdump(1, ecm_cmd, write_len, ecm_cmd_string, sizeof(ecm_cmd_string)));
+			/* A valid status word rejects this ECM, not the established session. */
+			rdr_log(reader,
+					"error: card rejected the ECM command with status 0x%04X.",
+					status);
 			if(ecm_cmd != ecm_buf)
 			{
 				NULLFREE(ecm_cmd);
 			}
 			return ERROR;
 		}
+	}
+	else
+	{
+		rdr_log(reader, "error: card returned no status for the ECM command.");
+		if(ecm_cmd != ecm_buf)
+		{
+			NULLFREE(ecm_cmd);
+		}
+		tongfang_restart_reader(reader, 0);
+		return ERROR;
 	}
 
 	if(ecm_cmd != ecm_buf)
@@ -540,8 +577,10 @@ static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, s
 	data_len = tongfang_read_data(reader, read_size, data, &status);
 	if(data_len < 23)
 	{
-		char ecm_string[256 * 3 + 1];
-		rdr_log(reader, "error: card return cw data failed, return data len=%zd(ECM:%s).", data_len, cs_hexdump(1, er->ecm, er->ecmlen, ecm_string, sizeof(ecm_string)));
+		rdr_log(reader,
+				"error: card return cw data failed, return data len=%zd, status=0x%04X.",
+				data_len, status);
+		tongfang_restart_reader(reader, status);
 		return ERROR;
 	}
 	// 根据 ECM 类型提取控制字 (奇偶密钥处理方式不同)
