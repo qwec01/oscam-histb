@@ -27,7 +27,7 @@ static void tongfang_restart_reader(struct s_reader *reader, uint16_t status)
 	}
 
 	rdr_log(reader,
-			"Tongfang ECM session failed (status 0x%04X); scheduling a reader reinitialization.",
+			"Tongfang card session failed (status 0x%04X); scheduling a reader reinitialization.",
 			status);
 	reader->card_status = CARD_NEED_INIT;
 	add_job(reader->client, ACTION_READER_RESTART, NULL, 0);
@@ -40,6 +40,12 @@ static int32_t tongfang_read_data(struct s_reader *reader, uint8_t size, uint8_t
 
 	read_data_cmd[4] = size;
 	write_cmd(read_data_cmd, NULL);
+
+	if(cta_lr < 2)
+	{
+		*status = 0;
+		return ERROR;
+	}
 
 	*status = (cta_res[cta_lr - 2] << 8) | cta_res[cta_lr - 1];
 
@@ -474,7 +480,7 @@ static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, s
 	int32_t i = 0;
 	size_t write_len = 0;
 	size_t read_size = 0;
-	size_t data_len = 0;
+	int32_t data_len = 0;
 	uint16_t status = 0;
 
 	uint32_t cas_version = reader->tongfang_version & 0x00FFFFL;
@@ -493,25 +499,31 @@ static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, s
 		return ERROR;
 	}
 	// 在 ECM 数据中搜索有效的命令起始位置(特征码：0x80 0x3a)
-	for(i = 0; i < ecm_len; i++)
+	for(i = 0; i + 4 < ecm_len; i++)
 	{
-		if ((i < (ecm_len - 1)) && (er->ecm[i] == 0x80) && (er->ecm[i + 1] == 0x3a) && (er->ecm[i + 2] == er->ecm[5]) && (er->ecm[i + 3] == er->ecm[6]))
+		if((er->ecm[i] == 0x80) && (er->ecm[i + 1] == 0x3a) && (er->ecm[i + 2] == er->ecm[5]) && (er->ecm[i + 3] == er->ecm[6]))
 		{
 			break;
 		}
 	}
-	if(i == ecm_len)
+	if(i + 4 >= ecm_len)
 	{
 		rdr_log(reader, "error: invalid ecm data...");
 		return ERROR;
 	}
 	// 计算需要写入卡片的命令长度
 	write_len = er->ecm[i + 4] + 5;
+	if(write_len > (size_t)(ecm_len - i))
+	{
+		rdr_log(reader, "error: embedded ECM command exceeds section (%zd > %d).",
+				write_len, ecm_len - i);
+		return ERROR;
+	}
 	if(write_len > (sizeof(ecm_buf)))
 	{
 		if(write_len > MAX_ECM_SIZE || !cs_malloc(&ecm_cmd,write_len))
 		{
-			rdr_log(reader, "error: ecm data too long,longer than sizeof ecm_buf(%zd > %zd).", write_len, sizeof(ecm_cmd));
+			rdr_log(reader, "error: ecm data too long,longer than sizeof ecm_buf(%zd > %zd).", write_len, sizeof(ecm_buf));
 			return ERROR;
 		}
 	}
@@ -528,7 +540,7 @@ static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, s
 		return ERROR;
 	}
 	// 解析卡片返回的响应长度
-	if((cta_lr - 2) >= 2)
+	if(cta_lr >= 4)
 	{
 		read_size = cta_res[1];
 	}
@@ -575,10 +587,10 @@ static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, s
 	}
 	// 从卡片读取实际数据
 	data_len = tongfang_read_data(reader, read_size, data, &status);
-	if(data_len < 23)
+	if(data_len < 24 || status != 0x9000)
 	{
 		rdr_log(reader,
-				"error: card return cw data failed, return data len=%zd, status=0x%04X.",
+				"error: card return cw data failed, return data len=%d, status=0x%04X.",
 				data_len, status);
 		tongfang_restart_reader(reader, status);
 		return ERROR;
@@ -614,17 +626,40 @@ static int32_t tongfang_do_emm(struct s_reader *reader, EMM_PACKET *ep)
 {
 	uint8_t emm_cmd[200];
 	def_resp;
-	int32_t write_len;
+	int32_t section_len;
+	size_t write_len;
 
-	if(SCT_LEN(ep->emm) < 8)
+	if(ep->emmlen < 16)
 	{
+		rdr_log(reader, "error: Tongfang EMM is too short (%d).", ep->emmlen);
+		return ERROR;
+	}
+
+	section_len = SCT_LEN(ep->emm);
+	if(section_len < 16 || section_len > ep->emmlen)
+	{
+		rdr_log(reader,
+				"error: invalid Tongfang EMM section length (%d, buffer %d).",
+				section_len, ep->emmlen);
 		return ERROR;
 	}
 
 	write_len = ep->emm[15] + 5;
+	if(write_len > sizeof(emm_cmd) || write_len > (size_t)(section_len - 11))
+	{
+		rdr_log(reader,
+				"error: embedded Tongfang EMM command exceeds section or buffer (%zd).",
+				write_len);
+		return ERROR;
+	}
 	memcpy(emm_cmd, ep->emm + 11, write_len);
 
-	write_cmd(emm_cmd, emm_cmd + 5);
+	if(card_write(reader, emm_cmd, emm_cmd + 5, cta_res, &cta_lr))
+	{
+		rdr_log(reader, "error: card transport failed while submitting EMM.");
+		tongfang_restart_reader(reader, 0);
+		return ERROR;
+	}
 
 	return OK;
 }
@@ -743,6 +778,22 @@ static int32_t tongfang_card_info(struct s_reader *reader)
 
 static int32_t tongfang_get_emm_type(EMM_PACKET *ep, struct s_reader *rdr)
 {
+	int32_t section_len;
+
+	if(ep->emmlen < 3)
+	{
+		return 0;
+	}
+
+	section_len = SCT_LEN(ep->emm);
+	if(section_len < 8 || section_len > ep->emmlen)
+	{
+		rdr_log_dbg(rdr, D_EMM,
+				"rejecting invalid Tongfang EMM length (%d, buffer %d)",
+				section_len, ep->emmlen);
+		return 0;
+	}
+
 	switch(ep->emm[0])
 	{
 		case 0x82:
