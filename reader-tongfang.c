@@ -409,9 +409,150 @@ static int32_t tongfang_card_init(struct s_reader *reader, ATR *newatr)
 			}
 		}
 	}
+	else if (cas_version == 4)
+	{
+		//tongfang 4 WIP
+		write_cmd(get_ppua_cmdv3, get_ppua_cmdv3 + 5);
+		if((cta_res[cta_lr - 2] & 0xf0) != 0x60)
+		{
+			return ERROR;
+		}
+		readsize = cta_res[cta_lr - 1];
+		if(readsize != tongfang_read_data(reader, readsize, data, &status))
+		{
+			rdr_log(reader, "error: get ppua v3 failed.");
+			return ERROR;
+		}
+
+		rdr_log(reader, "Tongfang4 card detected");
+
+		// get commkey
+		if(!reader->tongfang3_deskey_length)
+		{
+			rdr_log(reader, "error: tongfang4_deskey must be configured.");
+			return ERROR;
+		}
+		else
+		{
+			memcpy(deskey, reader->tongfang3_deskey, sizeof(reader->tongfang3_deskey));
+		}
+		memcpy(data, zero, sizeof(zero));
+		des_ecb_encrypt(data, deskey, 8);
+		memcpy(get_commkey_cmd + 5, data, 8);
+		if(reader->tongfang3_calibsn > 0)
+		{
+			calibsn = reader->tongfang3_calibsn;
+		}
+		else
+		{
+			rdr_log(reader, "error: tongfang4_calibsn must be configured.");
+			return ERROR;
+		}
+		get_commkey_cmd[5 + 8] = (calibsn >> 24) & 0xFF;
+		get_commkey_cmd[5 + 8 + 1] = (calibsn >> 16) & 0xFF;
+		get_commkey_cmd[5 + 8 + 2] = (calibsn >> 8) & 0xFF;
+		get_commkey_cmd[5 + 8 + 3] = (calibsn) & 0xFF;
+		write_cmd(get_commkey_cmd, get_commkey_cmd + 5);
+		/*原厂get commkey cmd: 80 56 00 00 22 56 81 44 b1 32 00 f5 bd be 01 6e 6d 52 83 15 00 0e ff c6 ff 00 00 00 00 00 00 00 00 00 00 00 00 00*/
+		if((cta_res[cta_lr - 2] & 0xf0) != 0x60)
+		{
+			rdr_log(reader,"error: get card commkey failed.");
+			return ERROR;
+		}
+		readsize = cta_res[cta_lr - 1];
+		if(readsize != tongfang_read_data(reader, readsize, data, &status))
+		{
+			rdr_log(reader, "error: get card seed failed.");
+			return ERROR;
+		}
+		//rdr_log(reader, "card seed got.");
+		memcpy(reader->tongfang3_commkey, data, 8);
+		des_ecb_encrypt(reader->tongfang3_commkey, deskey, 8);
+
+		rdr_log_dbg(reader, D_READER, "card commkey got(%llX)",(unsigned long long)b2ll(8,reader->tongfang3_commkey));
+
+		//get card serial
+		write_cmd(get_serial_cmdv3, get_serial_cmdv3 + 5);
+		if((cta_res[cta_lr - 2] & 0xf0) != 0x60)
+		{
+			rdr_log(reader, "error: get card serial failed.");
+			return ERROR;
+		}
+		readsize = cta_res[cta_lr - 1];
+		if(readsize != tongfang_read_data(reader, readsize, data, &status) || status != 0x9000)
+		{
+			rdr_log(reader, "error: card get serial failed.");
+			return ERROR;
+		}
+		//rdr_log(reader, "card serial got.");
+
+		memset(reader->hexserial, 0, 8);
+		memcpy(reader->hexserial + 2, data, 4); // might be incorrect offset
+
+		memcpy(card_id, data + 4, (readsize - 4) > ((int32_t)sizeof(card_id) - 1) ? (int32_t)sizeof(card_id) - 1 : readsize - 5);
+		card_id[sizeof(card_id) - 1] = '\0';
+
+		//confirm commkey and pairing
+		memcpy(data, reader->stbid, sizeof(reader->stbid));
+		des_ecb_encrypt(data, reader->tongfang3_commkey, 8);
+
+		if(reader->tongfang_boxid > 0)
+		{
+			memcpy(zero + 2, boxID, 4);
+		}
+		memcpy(data + 8, zero, 8);
+		des_ecb_encrypt(data + 8, reader->tongfang3_commkey, 8);
+
+		memcpy(confirm_commkey_cmd + 5, data, 16);
+		write_cmd(confirm_commkey_cmd, confirm_commkey_cmd + 5);
+
+		if((cta_res[cta_lr - 2] & 0xf0) == 0x60)
+		{
+			readsize = cta_res[cta_lr - 1];
+			if(readsize != tongfang_read_data(reader, readsize, data, &status))
+			{
+				rdr_log(reader, "error: confirm commkey failed(read response data failed).");
+			}
+
+			if(data[0] == 0x90 && data[1] == 0x00)
+			{
+				rdr_log_dbg(reader, D_READER, "the card pairing with any box succeed.");
+			}
+			else if(data[0] == 0x94 && data[1] == 0xB1)
+			{
+				rdr_log_dbg(reader, D_READER, "the card needlessly pairing with any box");
+			}
+			else if (data[0] == 0x94 && data[1] == 0xB2)
+			{
+				rdr_log(reader, "error: this card pairing failed with the box, please check your boxid setting.");
+			}
+		}
+		else
+		{
+			if(cta_res[cta_lr - 2] == 0x90 && cta_res[cta_lr - 1] == 0x00)
+			{
+				rdr_log_dbg(reader, D_READER, "the card pairing with any box succeed.");
+			}
+			else if(cta_res[cta_lr - 2] == 0x94 && cta_res[cta_lr - 1] == 0xB1)
+			{
+				rdr_log_dbg(reader, D_READER, "the card needlessly pairing with any box");
+			}
+			else if(cta_res[cta_lr - 2] == 0x94 && cta_res[cta_lr - 1] == 0xB2)
+			{
+				rdr_log(reader, "error: this card pairing failed with the box, please check your boxid setting.");
+			}
+			else if(cta_res[cta_lr - 2] == 0x94 && cta_res[cta_lr - 1] == 0xB4)
+			{
+				rdr_log(reader, "error: this card initializing failed, please check your deskey setting, calibsn setting, and verify that stbid starts with 0000 or 0100.");
+			}
+			else
+			{
+				rdr_log(reader, "error: confirm commkey failed(return code:0x%02X%02X).", cta_res[cta_lr - 2], cta_res[cta_lr - 1]);
+			}
+		}
+	}
 	else
 	{
-		//歌华4K卡初始化时报这个错误↓
 		rdr_log(reader, "error: NTIC%c card not support yet!", atr[8]);
 		return ERROR;
 	}
