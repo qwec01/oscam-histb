@@ -29,3 +29,5 @@ tests.bin.debug
 *.patch
 *.diff
 reader-tongfang.c.rej
+
+*nx111*
