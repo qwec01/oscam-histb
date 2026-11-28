@@ -134,7 +134,8 @@ static int32_t tongfang_card_init(struct s_reader *reader, ATR *newatr)
 	uint8_t get_serial_cmdv2[] = {0x80, 0x46, 0x00, 0x00, 0x04, 0x01, 0x00, 0x00, 0x04};
 	uint8_t get_serial_cmdv3[] = {0x80, 0x46, 0x00, 0x00, 0x04, 0x01, 0x00, 0x00, 0x14};
 	uint8_t get_commkey_cmd[17] = {0x80, 0x56, 0x00, 0x00, 0x0c};
-	uint8_t get_commkey_cmdv4[39] = {0x80, 0x56, 0x00, 0x00, 0x22, 0x97, 0xc1, 0xd8, 0xb4, 0x1b, 0xb5, 0x19, 0x44, 0x1, 0x6e, 0x6d, 0x52, 0x83, 0x15, 0x0, 0xe, 0xff, 0xc6, 0xff, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0};
+	uint8_t get_sessionkey_cmdv4[39] = {0x80, 0x56, 0x00, 0x00, 0x22, 0x97, 0xc1, 0xd8, 0xb4, 0x1b, 0xb5, 0x19, 0x44, 0x1, 0x6e, 0x6d, 0x52, 0x83, 0x15, 0x0, 0xe, 0xff, 0xc6, 0xff, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0};
+	//uint8_t get_commkey_cmdv4[39] = {0x80, 0x56, 0x00, 0x00, 0x22, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0};
 	uint8_t confirm_commkey_cmd[21] = {0x80, 0x4c, 0x00, 0x00, 0x10};
 	uint8_t pairing_cmd[9] = {0x80, 0x4c, 0x00, 0x00, 0x04, 0xFF, 0xFF, 0xFF, 0xFF};
 
@@ -147,6 +148,7 @@ static int32_t tongfang_card_init(struct s_reader *reader, ATR *newatr)
 	int32_t i;
 	uint32_t calibsn = 0;
 	int8_t readsize = 0;
+	char *tmp;
 
 	get_atr;
 	def_resp;
@@ -412,7 +414,17 @@ static int32_t tongfang_card_init(struct s_reader *reader, ATR *newatr)
 	}
 	else if (cas_version == 4)
 	{
-		//tongfang 4 WIP
+		// tongfang 4 WIP
+		//const uint8_t staticKeySchedule[96] = {0xe4, 0x33, 0xfb, 0x1a, 0xd1, 0xd7, 0xaf, 0xd1, 0x33, 0xf2, 0x8d, 0x3c, 0x18, 0xf9, 0x6b, 0xf4, 0xf4, 0x35, 0x4c, 0xbe, 0x3e, 0x26, 0x93, 0xcf, 0x9f, 0x93, 0x7c, 0xcd, 0xc8, 0xe7, 0x9a, 0x7d, 0xd7, 0xe8, 0x27, 0x1f, 0xf2, 0x19, 0x46, 0x5e, 0x67, 0xe4, 0xbc, 0x46, 0xe8, 0x6b, 0x35, 0xfa, 0x38, 0xd9, 0x66, 0x72, 0x22, 0x33, 0xe4, 0x66, 0xa7, 0xcb, 0x8b, 0x4c, 0x2c, 0x4e, 0x99, 0x8a, 0x28, 0xb2, 0x4f, 0x16, 0x91, 0x99, 0x99, 0xc8, 0x66, 0x22, 0x52, 0xe5, 0x73, 0x33, 0x59, 0x9c, 0xca, 0xd3, 0x15, 0x19, 0x33, 0x91, 0xcc, 0x45, 0xcd, 0x64, 0x64, 0xa9, 0x44, 0xe6, 0x97, 0x27};
+		//uint8_t dynamicKeySchedule[96];
+		//uint32_t chipID = 0x0018055E;
+		//uint8_t sessionKey[16] = {0};
+		reader->tongfang4_chipID = 0x0018055E;
+		rdr_log(reader,"chipID got: %08X",reader->tongfang4_chipID);
+		get_sessionkey_cmdv4[19]=(uint8_t)(reader->tongfang4_chipID>>24);
+		get_sessionkey_cmdv4[20]=(uint8_t)(reader->tongfang4_chipID>>16);
+		get_sessionkey_cmdv4[21]=(uint8_t)(reader->tongfang4_chipID>>8);
+		get_sessionkey_cmdv4[22]=(uint8_t)reader->tongfang4_chipID;
 		write_cmd(get_ppua_cmdv3, get_ppua_cmdv3 + 5);
 		if((cta_res[cta_lr - 2] & 0xf0) != 0x60)
 		{
@@ -421,73 +433,34 @@ static int32_t tongfang_card_init(struct s_reader *reader, ATR *newatr)
 		readsize = cta_res[cta_lr - 1];
 		if(readsize != tongfang_read_data(reader, readsize, data, &status))
 		{
-			rdr_log(reader, "error: get ppua v3 failed.");
+			rdr_log(reader, "error: get ppua v4 failed.");
 			return ERROR;
 		}
 
 		rdr_log(reader, "Tongfang4 card detected");
-		write_cmd(get_commkey_cmdv4, get_commkey_cmdv4 + 5);
-/* NTIC3 , write_cmd(get_commkey_cmd, get_commkey_cmd + 5);卡返回0x6700拒绝
-		// get commkey
-		if(!reader->tongfang3_deskey_length)
-		{
-			rdr_log(reader, "error: tongfang4_deskey must be configured.");
-			return ERROR;
-		}
-		else
-		{
-			memcpy(deskey, reader->tongfang3_deskey, sizeof(reader->tongfang3_deskey));
-		}
-		memcpy(data, zero, sizeof(zero));
-		des_ecb_encrypt(data, deskey, 8);
-		memcpy(get_commkey_cmd + 5, data, 8);
-		data[0]=0;
-		data[1]=1;
-		data[2]=2;
-		data[3]=3;
-		data[4]=4;
-		data[5]=5;
-		data[6]=6;
-		data[7]=7;
-		
-		if(reader->tongfang3_calibsn > 0)
-		{
-			calibsn = reader->tongfang3_calibsn;
-		}
-		else
-		{
-			rdr_log(reader, "error: tongfang4_calibsn must be configured.");
-			return ERROR;
-		}
-		get_commkey_cmd[5 + 8] = (calibsn >> 24) & 0xFF;
-		get_commkey_cmd[5 + 8 + 1] = (calibsn >> 16) & 0xFF;
-		get_commkey_cmd[5 + 8 + 2] = (calibsn >> 8) & 0xFF;
-		get_commkey_cmd[5 + 8 + 3] = (calibsn) & 0xFF;
-		write_cmd(get_commkey_cmd, get_commkey_cmd + 5);
-		*/
-		//原厂get commkey cmd: 80 56 00 00 22 56 81 44 b1 32 00 f5 bd be 01 6e 6d 52 83 15 00 0e ff c6 ff 00 00 00 00 00 00 00 00 00 00 00 00 00
+		write_cmd(get_sessionkey_cmdv4, get_sessionkey_cmdv4 + 5);
+		//4号板 get sessionkey cmd: 80 56 00 00 22 56 81 44 b1 32 00 f5 bd be 01 6e 6d 52 83 15 00 0e ff c6 ff 00 00 00 00 00 00 00 00 00 00 00 00 00
 		if((cta_res[cta_lr - 2] & 0xf0) != 0x60)
 		{
-			rdr_log(reader,"error: get card commkey failed.");
+			rdr_log(reader,"error: get sessionkey failed.");
 			return ERROR;
 		}
 		readsize = cta_res[cta_lr - 1];
-		rdr_log(reader, "read size: %d", readsize);
 		if(readsize == 0)
 		{
-			rdr_log(reader, "Warning: Card reports card seed size is 0 bytes, commkey maybe incorrect.");
+			rdr_log(reader, "Warning: Card reports sessionkey size is 0 bytes, sessionkey maybe incorrect.");
 		}
 		if (readsize != tongfang_read_data(reader, readsize, data, &status))
 		{
-			rdr_log(reader, "error: get card seed failed.");
+			rdr_log(reader, "error: get sessionkey failed.");
 			return ERROR;
 		}
-		rdr_log(reader, "card seed: (%llX)", (unsigned long long)b2ll(readsize, data));
-		//rdr_log(reader, "card seed got.");
-		memcpy(reader->tongfang3_commkey, data, 8);
-		des_ecb_encrypt(reader->tongfang3_commkey, deskey, 8);
-		rdr_log_dbg(reader, D_READER, "unencrypted card commkey: (%llX)",(unsigned long long)b2ll(8,data));
-		rdr_log_dbg(reader, D_READER, "card commkey got(%llX)",(unsigned long long)b2ll(8,reader->tongfang3_commkey));
+		memcpy(reader->tongfang4_sessionKey, data + 11, 16);
+		if (cs_malloc(&tmp, 49))
+		{
+			rdr_log(reader, "sessionkey: %s", cs_hexdump(1, reader->tongfang4_sessionKey, 16, tmp, 49));
+			NULLFREE(tmp);
+		}
 		
 		//get card serial
 		write_cmd(get_serial_cmdv3, get_serial_cmdv3 + 5);
@@ -503,81 +476,25 @@ static int32_t tongfang_card_init(struct s_reader *reader, ATR *newatr)
 			rdr_log(reader, "error: card get serial failed.");
 			return ERROR;
 		}
-		//rdr_log(reader, "card serial got.");
 		memset(reader->hexserial, 0, 8);
 		memcpy(reader->hexserial + 2, data, 4); // might be incorrect offset
 		//card_id string losts last digit.
-		memcpy(card_id, data + 4, (readsize - 4) > ((int32_t)sizeof(card_id) - 1) ? (int32_t)sizeof(card_id) - 1 : readsize - 5);
+		if(cas_version == 3)
+			memcpy(card_id, data + 4, (readsize - 4) > ((int32_t)sizeof(card_id) - 1) ? (int32_t)sizeof(card_id) - 1 : readsize - 5);
+		else if(cas_version == 4)
+			memcpy(card_id, data + 4, (readsize - 4) > ((int32_t)sizeof(card_id) - 1) ? (int32_t)sizeof(card_id) - 1 : readsize - 4);
 		card_id[sizeof(card_id) - 1] = '\0';
-/* write_cmd(confirm_commkey_cmd, confirm_commkey_cmd + 5);卡返回0x6700拒绝
-		//confirm commkey and pairing
-		memcpy(data, reader->stbid, sizeof(reader->stbid));
-		des_ecb_encrypt(data, reader->tongfang3_commkey, 8);
 
-		if(reader->tongfang_boxid > 0)
-		{
-			memcpy(zero + 2, boxID, 4);
-		}
-		memcpy(data + 8, zero, 8);
-		des_ecb_encrypt(data + 8, reader->tongfang3_commkey, 8);
-
-		memcpy(confirm_commkey_cmd + 5, data, 16);
-		write_cmd(confirm_commkey_cmd, confirm_commkey_cmd + 5);
-
-		if((cta_res[cta_lr - 2] & 0xf0) == 0x60)
-		{
-			readsize = cta_res[cta_lr - 1];
-			if(readsize != tongfang_read_data(reader, readsize, data, &status))
-			{
-				rdr_log(reader, "error: confirm commkey failed(read response data failed).");
-			}
-
-			if(data[0] == 0x90 && data[1] == 0x00)
-			{
-				rdr_log_dbg(reader, D_READER, "the card pairing with any box succeed.");
-			}
-			else if(data[0] == 0x94 && data[1] == 0xB1)
-			{
-				rdr_log_dbg(reader, D_READER, "the card needlessly pairing with any box");
-			}
-			else if (data[0] == 0x94 && data[1] == 0xB2)
-			{
-				rdr_log(reader, "error: this card pairing failed with the box, please check your boxid setting.");
-			}
-		}
-		else
-		{
-			if(cta_res[cta_lr - 2] == 0x90 && cta_res[cta_lr - 1] == 0x00)
-			{
-				rdr_log_dbg(reader, D_READER, "the card pairing with any box succeed.");
-			}
-			else if(cta_res[cta_lr - 2] == 0x94 && cta_res[cta_lr - 1] == 0xB1)
-			{
-				rdr_log_dbg(reader, D_READER, "the card needlessly pairing with any box");
-			}
-			else if(cta_res[cta_lr - 2] == 0x94 && cta_res[cta_lr - 1] == 0xB2)
-			{
-				rdr_log(reader, "error: this card pairing failed with the box, please check your boxid setting.");
-			}
-			else if(cta_res[cta_lr - 2] == 0x94 && cta_res[cta_lr - 1] == 0xB4)
-			{
-				rdr_log(reader, "error: this card initializing failed, please check your deskey setting, calibsn setting, and verify that stbid starts with 0000 or 0100.");
-			}
-			else
-			{
-				rdr_log(reader, "error: confirm commkey failed(return code:0x%02X%02X).", cta_res[cta_lr - 2], cta_res[cta_lr - 1]);
-			}
-		}
-		*/
 	}
 	else
 	{
 		rdr_log(reader, "error: NTIC%c card not support yet!", atr[8]);
 		return ERROR;
 	}
-
-	rdr_log_sensitive(reader, "type: Tongfang, caid: %04X, serial: {%llu}, hex serial: {%llX}, Card ID: {%s}, BoxID: {%08X}", reader->caid, (unsigned long long) b2ll(6, reader->hexserial), (unsigned long long) b2ll(4, reader->hexserial + 2), card_id, b2i(4, boxID));
-
+	if(cas_version == 3)
+		rdr_log_sensitive(reader, "type: Tongfang, caid: %04X, serial: {%llu}, hex serial: {%llX}, Card ID: {%s}, BoxID: {%08X}", reader->caid, (unsigned long long) b2ll(6, reader->hexserial), (unsigned long long) b2ll(4, reader->hexserial + 2), card_id, b2i(4, boxID));
+	else if(cas_version == 4)
+		rdr_log_sensitive(reader, "type: Tongfang, caid: %04X, serial: {%llu}, hex serial: {%llX}, Card ID: {%s}", reader->caid, (unsigned long long) b2ll(6, reader->hexserial), (unsigned long long) b2ll(4, reader->hexserial + 2), card_id);
 	return OK;
 }
 /*
@@ -766,15 +683,36 @@ static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, s
 		return ERROR;
 	}
 	// 根据 ECM 类型提取控制字 (奇偶密钥处理方式不同)
-	if(!(er->ecm[0] & 0x01))
+	if(cas_version == 4)
 	{
-		memcpy(ea->cw, data + 46, 16);
+		if(!(er->ecm[0] & 0x01))
+		{
+			memcpy(ea->cw, data + 46, 16);
+		}
+		else
+		{
+			memcpy(ea->cw, data + 54, 8);
+			memcpy(ea->cw + 8, data + 46, 8);
+		}
+	}
+	else if (cas_version == 3)
+	{
+		if(!(er->ecm[0] & 0x01))
+		{
+			memcpy(ea->cw, data + 8, 16);
+		}
+		else
+		{
+			memcpy(ea->cw, data + 16, 8);
+			memcpy(ea->cw + 8, data + 8, 8);
+		}			
 	}
 	else
 	{
-		memcpy(ea->cw + 8, data + 54, 8);
-		memcpy(ea->cw, data + 46, 8);
+		rdr_log(reader,"error: card system unsupported.");
+		return ERROR;
 	}
+	
 	// CN：验证控制字有效性 (全零表示无效，可能是 boxid 错误导致)
 	// All zeroes is no valid CW, can be a result of wrong boxid
 	if(!cw_is_valid(ea->cw) || !cw_is_valid(ea->cw + 8))
@@ -783,7 +721,7 @@ static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, s
 		return ERROR;
 	}
 	// 对 CAS 版本 3 的控制字进行 DES 加密处理
-	if(cas_version == 3 || cas_version == 4)
+	if(cas_version == 3)
 	{
 		des_ecb_encrypt(ea->cw, reader->tongfang3_commkey, 8);
 		des_ecb_encrypt(ea->cw + 8, reader->tongfang3_commkey, 8);

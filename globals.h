@@ -1672,6 +1672,8 @@ struct s_reader										// contains device info, reader info and card info
 	uint8_t			tongfang3_deskey_length;
 	uint8_t			stbid[8];
 	uint8_t			stbid_length;
+	uint32_t		tongfang4_chipID;
+	uint8_t 		tongfang4_sessionKey[16];
 #endif
 #ifdef READER_NAGRA_MERLIN
 	int8_t			cak7_mode;

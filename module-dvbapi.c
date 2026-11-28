@@ -11,6 +11,7 @@
 #include "module-dvbapi-coolapi.h"
 #include "module-dvbapi-stapi.h"
 #include "module-dvbapi-chancache.h"
+extern void dvbapi_histb_init(void); 
 #include "module-stat.h"
 #include "module-streamrelay.h"
 #include "oscam-chk.h"
@@ -6574,7 +6575,7 @@ static void *dvbapi_main_local(void *cli)
 		free(mbuf);
 		return NULL;
 	}
-
+	dvbapi_histb_init();
 	// detect box type first and then get descrambler info
 	dvbapi_get_descrambler_info();
 
