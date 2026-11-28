@@ -805,6 +805,16 @@ if (OSCamOperatingSystem MATCHES "Mac OS X")
 else (OSCamOperatingSystem MATCHES "Mac OS X")
 	target_link_libraries (${exe_name} -Wl,--start-group ${csoscam} ${csmodules} ${csreaders} csctapi $<$<STREQUAL:${SECURITY_BACKEND},MBEDTLS>:mbedtls> -Wl,--end-group minilzo)
 endif (OSCamOperatingSystem MATCHES "Mac OS X")
+# Older libc versions provide clock_gettime in librt (also needed without WebIF).
+include (CheckFunctionExists)
+check_function_exists (clock_gettime HAVE_CLOCK_GETTIME)
+if (NOT HAVE_CLOCK_GETTIME)
+	include (CheckLibraryExists)
+	check_library_exists (rt clock_gettime "" HAVE_CLOCK_GETTIME_IN_RT)
+	if (HAVE_CLOCK_GETTIME_IN_RT)
+		target_link_libraries (${exe_name} rt)
+	endif ()
+endif ()
 if (BUILD_TESTS)
 	# Test binary stays plain: no sign/upx — see Makefile rationale.
 	add_custom_target (run-tests COMMAND ${CMAKE_COMMAND} -E echo "Running ${exe_name}..." COMMAND ./${exe_name} DEPENDS ${exe_name} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
@@ -1087,22 +1097,12 @@ file (GLOB config_files "${CMAKE_CURRENT_SOURCE_DIR}/Distribution/oscam.*")
 file (GLOB doc_files "${CMAKE_CURRENT_SOURCE_DIR}/Distribution/doc/txt/*.txt")
 file (GLOB man1_files "${CMAKE_CURRENT_SOURCE_DIR}/Distribution/doc/man/*.1")
 file (GLOB man5_files "${CMAKE_CURRENT_SOURCE_DIR}/Distribution/doc/man/*.5")
-file (GLOB example_files "${CMAKE_CURRENT_SOURCE_DIR}/Distribution/doc/example/oscam.ac"
-						 "${CMAKE_CURRENT_SOURCE_DIR}/Distribution/doc/example/oscam.cert"
-						 "${CMAKE_CURRENT_SOURCE_DIR}/Distribution/doc/example/oscam.conf"
-						 "${CMAKE_CURRENT_SOURCE_DIR}/Distribution/doc/example/oscam.guess"
-						 "${CMAKE_CURRENT_SOURCE_DIR}/Distribution/doc/example/oscam.ird"
-						 "${CMAKE_CURRENT_SOURCE_DIR}/Distribution/doc/example/oscam.server"
-						 "${CMAKE_CURRENT_SOURCE_DIR}/Distribution/doc/example/oscam.services"
-						 "${CMAKE_CURRENT_SOURCE_DIR}/Distribution/doc/example/oscam.srvid"
-						 "${CMAKE_CURRENT_SOURCE_DIR}/Distribution/doc/example/oscam.user")
 
 install (PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/${exe_name}${CMAKE_EXECUTABLE_SUFFIX} DESTINATION bin COMPONENT bin)
 install (FILES ${config_files} DESTINATION etc COMPONENT config)
 install (FILES ${doc_files} DESTINATION share/doc/oscam COMPONENT doc)
 install (FILES ${man1_files} DESTINATION share/man/man1 COMPONENT doc)
 install (FILES ${man5_files} DESTINATION share/man/man5 COMPONENT doc)
-install (FILES ${example_files} DESTINATION share/doc/oscam/example COMPONENT doc)
 
 #----------------------- we can use CPack to build pacakges --------------------------
 

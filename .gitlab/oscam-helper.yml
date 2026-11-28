@@ -150,7 +150,7 @@
     - |
       echo "Setting up git properties..."
       git config user.name "pipeline-user"
-      git config user.email "pipeline-user@users.noreply.git.streamboard.tv"
+      git config user.email "pipeline-user@users.noreply.git.streamboard.info"
 
   #runs oscam make/cmake test builds
   #needs variables to be set in the calling job

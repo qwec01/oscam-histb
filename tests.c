@@ -254,8 +254,8 @@ static int run_md5_tests(void)
 }
 #endif /* WITH_LIB_MD5 */
 
-/* SHA1: exercises both one-shot SHA1() and the Init/Update/Final
- *       variant, split on byte 1 to catch partial-update bugs.
+/* SHA1: exercises whole-input and streaming Init/Update/Final calls,
+ *       split on byte 1 to catch partial-update bugs.
  *       Vectors: FIPS 180-1. */
 #ifdef WITH_LIB_SHA1
 static int run_sha1_tests(void)
@@ -266,6 +266,7 @@ static int run_sha1_tests(void)
 		{ "448bit",  "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
 		                                                        0, "84983e441c3bd26ebaae4aa1f95129e5e54670f1" },
 		{ "fox",     "The quick brown fox jumps over the lazy dog", 0, "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12" },
+		{ "1M_a",    "a",                                   1000000, "34aa973cd4c4daa4f61eeb2bdbad27316534016f" },
 		{ NULL, NULL, 0, NULL }
 	};
 	int failures = 0;
@@ -306,7 +307,6 @@ static int run_sha1_tests(void)
 	}
 	return failures;
 }
-#endif /* WITH_LIB_SHA1 */
 
 /* SHA256: streaming API only.
  *         Vectors: NIST FIPS 180-2. */
@@ -355,7 +355,6 @@ static int run_sha256_tests(void)
 	}
 	return failures;
 }
-#endif /* WITH_LIB_SHA256 */
 
 /* --------------------------------------------------------------------- */
 /*  AES                                                                  */
@@ -1367,10 +1366,7 @@ static int run_crypto_tests(void)
 #endif
 #ifdef WITH_LIB_SHA1
 	failures += run_sha1_tests();
-#endif
-#ifdef WITH_LIB_SHA256
 	failures += run_sha256_tests();
-#endif
 #ifdef WITH_LIB_MDC2
 	failures += run_mdc2_tests();
 #endif
