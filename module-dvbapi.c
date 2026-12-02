@@ -12,6 +12,32 @@
 #include "module-dvbapi-stapi.h"
 #include "module-dvbapi-chancache.h"
 extern void dvbapi_histb_init(void); 
+extern int histb_write_cw_slot(int slot, int parity, uint8_t *cw);
+extern int histb_slot_for_pid_on(uint32_t pid, int port);
+extern int histb_bind_pids(int adapter, const uint16_t *pids, int n, int index);
+extern void histb_stash_cw(uint16_t caid, uint32_t prid, uint16_t pid, const uint8_t *cw);
+extern int histb_take_cw(uint16_t caid, uint32_t prid, uint16_t pid, uint8_t *out);
+/* 本地改动：槽位偏好。
+ *   HISTB_SLOT=auto -> 每个 adapter 用自己的号（跨频点各占一组）
+ *   HISTB_SLOT=N    -> 固定第 N 组（缺省 0）
+ * 只读一次环境变量，改槽不用重编。 */
+static int32_t hh_slot_pref(void)
+{
+	static int32_t v = -999;
+	if(v == -999)
+	{
+		const char *e = getenv("HISTB_SLOT");
+		v = (e && !strcmp(e, "auto")) ? -1 : (e ? atoi(e) : 0);
+	}
+	return v;
+}
+
+/* 按偏好算出该 adapter 要用的槽请求值 */
+static int32_t hh_slot_for_adapter(int adapter)
+{
+	int32_t p = hh_slot_pref();
+	return (p < 0) ? (adapter & 0x1F) : p;
+}
 #include "module-stat.h"
 #include "module-streamrelay.h"
 #include "oscam-chk.h"
@@ -1003,6 +1029,10 @@ int32_t dvbapi_set_filter(int32_t demux_id, int32_t api, uint16_t pid, uint16_t 
 								NULL,
 								NULL,
 								demux[demux_id].client_proto_version);
+					cs_log("HHDBG: SET_FILTER demux=%d adapter=%d pid=%04X sock=%d proto=%d ret=%d",
+						demux_id, demux[demux_id].adapter_index, pid,
+						demux[demux_id].socket_fd,
+						demux[demux_id].client_proto_version, ret);
 				}
 				else
 				{
@@ -1192,7 +1222,25 @@ static int32_t dvbapi_detect_api(void)
 	}
 	else
 	{
-		dvbapi_listenport_active = 0;
+		/*
+		 * 本地改动：非 PC 模式也允许开 CAPMT 监听端口。
+		 *
+		 * 原版只有 BOXTYPE_PC / PC_NODMX 才认 listen_port，其余一律清零。
+		 * 但我们要的拓扑是：
+		 *   tvheadend 独占 frontend 做调谐抓流，把 CAPMT 发过来；
+		 *   OSCam 收到后自己读 ECM、问卡、写硬件解扰器。
+		 * 这要求同时具备两点：
+		 *   (a) 监听 TCP 端口（原版只有 PC 模式有）
+		 *   (b) 自己调 CA_SET_PID / CA_SET_DESCR 配硬件
+		 *       （原版 PC 模式只把 CA_SET_PID 发给对端，自己不配）
+		 * 所以这里放开监听，同时保留后面的本地 ioctl 路径。
+		 */
+		dvbapi_listenport_active = cfg.dvbapi_listenport;
+		if(dvbapi_listenport_active)
+		{
+			cs_log("Local patch: CAPMT listen port %d enabled in boxtype %d (local CA kept)",
+				dvbapi_listenport_active, cfg.dvbapi_boxtype);
+		}
 	}
 
 	int32_t i = 0, n = 0, devnum = -1, dmx_fd = 0, filtercount = 0;
@@ -2360,9 +2408,23 @@ void dvbapi_set_pid(int32_t demux_id, int32_t num, uint32_t idx, bool enable, bo
 	uint32_t newidx = 0, curidx;
 	ca_pid_t ca_pid2;
 
+	/*
+	 * 本地改动：本机硬件解扰时，pidindex 可能一直是 -1
+	 * （tvheadend 这类 CAPMT 客户端不一定提供 PMT，OSCam 也就不记 pidindex），
+	 * 原版在这里直接 return，导致 CA_SET_PID 永远不执行、
+	 * 硬件通道的 DESCRAMBLE 一直是 0 —— 流看着有数据但全是密文。
+	 * 这种模式下我们要求必须继续往下走，把 PID 配进解扰器。
+	 */
 	if(demux[demux_id].pidindex == -1 && enable)
 	{
-		return; // no current pid on enable? --> exit
+		int local_hw = dvbapi_listenport_active &&
+			cfg.dvbapi_boxtype != BOXTYPE_PC &&
+			cfg.dvbapi_boxtype != BOXTYPE_PC_NODMX;
+		if(!local_hw)
+		{
+			/* Local: pidindex -1 bypass for hw mode */
+			return; // no current pid on enable? --> exit
+		}
 	}
 
 	switch(selected_api)
@@ -2478,6 +2540,7 @@ void dvbapi_set_pid(int32_t demux_id, int32_t num, uint32_t idx, bool enable, bo
 
 								if(currentfd > 0)
 								{
+									cs_log("Local: CA_SET_PID pid=0x%04X index=%d", ca_pid2.pid, ca_pid2.index);
 									if(dvbapi_ioctl(currentfd, CA_SET_PID, &ca_pid2) == -1)
 									{
 										cs_log_dbg(D_TRACE | D_DVBAPI,"CA_SET_PID ioctl error (errno=%d %s)", errno, strerror(errno));
@@ -4203,6 +4266,24 @@ static void dvbapi_parse_pmt_info(int32_t demux_id, const uint8_t *buffer, uint1
 	cs_log("Demuxer %d found %d ECM pids and %d STREAM pids in %sPMT", demux_id,
 		demux[demux_id].ECMpidcount, demux[demux_id].STREAMpidcount, ca_pmt_cmd_id != NULL ? "CA " : "");
 
+	/* 本地改动：CAPMT 一解析完、tvh 还没开始建通道/起流，就把 ES PID 交给
+	 * 驱动绑槽（CA_SET_PID）。驱动此刻即使没有该 PID 的通道，也会记下
+	 * ca_pid_slot[pid]，之后 program_channel() 建通道时自动带上 DESCRAMBLE
+	 * 并清 CHAN_CW_TAB —— 顺序反了（先起流后绑）会有一段密包，且 tvh 见
+	 * 加扰位不为 0 会直接丢包，看起来就是"卡住不出流"。
+	 * 若此刻 ENOSPC（该 adapter 正被 all-pid/软件 feed 占用，例如 epggrab
+	 * 全 PID 扫描），dvbapi_send_dcw() 每次 ECM 还会重绑，不会漏。 */
+	{
+		int32_t hh_ad = demux[demux_id].adapter_index & 0x1F;
+		int32_t hh_want = hh_slot_for_adapter(demux[demux_id].adapter_index);
+		int32_t hh_got = histb_bind_pids(demux[demux_id].adapter_index,
+						demux[demux_id].STREAMpids,
+						demux[demux_id].STREAMpidcount, hh_want);
+		cs_log("HH: CAPMT 预绑 adapter%d %d 个 PID 请求槽%d -> %s",
+			hh_ad, demux[demux_id].STREAMpidcount, hh_want,
+			hh_got >= 0 ? "OK" : "失败(等ECM重绑)");
+	}
+
 	// Various retarded boxes misuse the "ca_pmt_cmd_id" value,
 	// usually by setting it to zero. If we are on CA PMT parsing,
 	// make sure we pass a value we can work with later on.
@@ -4263,6 +4344,12 @@ typedef struct demux_parameters
 
 static void get_demux_parameters(const uint8_t *buffer, demux_parameters_t *parameters)
 {
+	char *hhdbg = NULL;
+	if (cs_malloc(&hhdbg, 3 * 48 + 1))
+	{
+		cs_log("HHDBG: CAPMT raw[48]=%s", cs_hexdump(1, buffer, 48, hhdbg, 145));
+		NULLFREE(hhdbg);
+	}
 	parameters->ca_mask = 1;
 	parameters->demux_index = 0;
 	parameters->adapter_index = 0;
@@ -4739,6 +4826,22 @@ static void dvbapi_parse_pmt(int32_t demux_id, const uint8_t *buffer, uint16_t l
 
 	dvbapi_stop_filter(demux_id, TYPE_PMT, msgid);
 	dvbapi_parse_pmt_info(demux_id, buffer + 10, length - 10 - 4, pcr_pid, NULL); // last 4 bytes are the CRC-32
+
+	/* 本地改动：PMT 一解析完（早于 tvh 建通道/起流）就把 ES PID 交给驱动绑槽。
+	 * 驱动即使当时还没有该 PID 的通道，也会记下 ca_pid_slot[pid]，
+	 * 之后 program_channel() 建通道时会自动带上 DESCRAMBLE + 清 CHAN_CW_TAB。
+	 * 若此刻返回 ENOSPC（该 input 处于 all-pid / 软件 feed 状态，例如 tvh
+	 * 正在 epggrab 全 PID 扫描），dvbapi_send_dcw() 每次 ECM 还会重绑，不会漏。 */
+	{
+		int32_t hh_ad = demux[demux_id].adapter_index & 0x1F;
+		int32_t hh_want = hh_slot_for_adapter(demux[demux_id].adapter_index);
+		int32_t hh_got = histb_bind_pids(demux[demux_id].adapter_index,
+						demux[demux_id].STREAMpids,
+						demux[demux_id].STREAMpidcount, hh_want);
+		cs_log("HH: PMT 解析完成 adapter%d 预绑 %d 个 PID -> 槽%s",
+			hh_ad, demux[demux_id].STREAMpidcount,
+			hh_got >= 0 ? "OK" : "失败(等 ECM 时重绑)");
+	}
 }
 
 static void dvbapi_create_srvid_line(int32_t demux_id, char *buffer, uint32_t buflen)
@@ -7489,6 +7592,63 @@ void dvbapi_send_dcw(struct s_client *client, ECM_REQUEST *er)
 		cs_log_dbg(D_DVBAPI, "Demuxer %d %scontrol word received for PID %d CAID %04X PROVID %06X ECMPID %04X CHID %04X VPID %04X",
 			i, (er->rc >= E_NOTFOUND ? "no " : ""), j, er->caid, er->prid, er->pid, er->chid, er->vpid);
 
+		/* 本地改动：按「这个 CW 属于哪一路」写进对应解扰槽。
+		 * 槽号用 vpid 反查 PID_CTRL[6:2]（跟随驱动的实际分配），
+		 * 每个 adapter / 每个频点各用各的槽，跨频点互不覆盖。 */
+		if(er->rc == 0 && er->cw[0] + er->cw[1] + er->cw[2] + er->cw[3] +
+		   er->cw[4] + er->cw[5] + er->cw[6] + er->cw[7] +
+		   er->cw[8] + er->cw[9] + er->cw[10] + er->cw[11] +
+		   er->cw[12] + er->cw[13] + er->cw[14] + er->cw[15] != 0)
+		{
+			/* 槽号 = adapter_index：一个 adapter 锁一个频点，
+			 * 每个频点独占一个槽，跨频点互不覆盖。
+			 * 先让 OSCam 自己把 PID_CTRL 指到该槽（不依赖驱动分配），
+			 * 再写 CW —— 顺序反了就会写进空槽。 */
+			/* 槽号来源：
+			 *   HISTB_SLOT=auto  -> 用 adapter_index（跨频点各占一组）
+			 *   HISTB_SLOT=N     -> 固定第 N 组（缺省 0）
+			 * 环境变量读取一次即缓存，改槽只需重启不用重编。 */
+			int32_t hh_slot = -1;
+			/* 交给驱动分配并绑定：驱动会同步 ca_pid_slot[]、清 CHAN_CW_TAB、
+			 * 并在之后重编程通道时保住 DESCRAMBLE。返回实际硬件槽号。 */
+			int32_t hh_want = hh_slot_for_adapter(demux[i].adapter_index);
+			int32_t hh_hit = histb_bind_pids(demux[i].adapter_index,
+							demux[i].STREAMpids,
+							demux[i].STREAMpidcount, hh_want);
+			hh_slot = hh_hit;
+			uint8_t hh_cw[16];
+			int hh_have = histb_take_cw(er->caid, er->prid, er->pid, hh_cw);
+			if(hh_have && hh_slot < 0)
+			{
+				/* 反查不到真实槽号（通道还没建出来）。
+				 * 绝对不能拿请求的 index 顶替：驱动给的是全局第一个空槽，
+				 * 实测 请求槽0 -> 实际槽1/2/3，写错就冲掉别路的密钥。
+				 * 丢弃这一份 CW，下一次 ECM（约 2 s 后）通道已就绪再写。 */
+				cs_log("HH: adapter%d 槽号未知，跳过本次写 CW（等下次 ECM）",
+					demux[i].adapter_index);
+			}
+			else if(hh_have)
+			{
+				histb_write_cw_slot(hh_slot, 0, hh_cw);
+				histb_write_cw_slot(hh_slot, 1, hh_cw + 8);
+				/* 调试：把算好的 16B CW 落盘，供外部看门狗复写硬件，
+				 * 用于区分「CW 内容错」和「写进去又被覆盖」。 */
+				{
+					FILE *hf = fopen("/tmp/hhcw.bin", "wb");
+					if(hf)
+					{
+						fwrite(hh_cw, 1, 16, hf);
+						fclose(hf);
+					}
+				}
+				cs_log("HH: demux%d adapter%d slot=%d pid绑定=%d/%d CW=%02X%02X%02X%02X%02X%02X%02X%02X",
+					i, demux[i].adapter_index, hh_slot, hh_hit,
+					demux[i].STREAMpidcount,
+					hh_cw[0], hh_cw[1], hh_cw[2], hh_cw[3],
+					hh_cw[4], hh_cw[5], hh_cw[6], hh_cw[7]);
+			}
+		}
+
 		uint32_t status = dvbapi_check_ecm_delayed_delivery(i, er);
 		uint32_t comparecw0 = 0, comparecw1 = 0;
 		char ecmd5[17 * 3];
@@ -7923,9 +8083,42 @@ void dvbapi_send_dcw(struct s_client *client, ECM_REQUEST *er)
 		// reset idle-Time
 		client->last = time((time_t *)0); // ********* TO BE FIXED LATER ON ******
 
-		if((dvbapi_listenport_active || cfg.dvbapi_boxtype == BOXTYPE_PC_NODMX) || ca_soft_csa[i])
+		/*
+		 * 本地改动：本机硬件解扰时不再把 CW 回传给 CAPMT 客户端。
+		 * CW 已由 reader-tongfang.c -> histb_write_cw_slot() 写进解扰器，
+		 * 驱动再把 TS 头的 SC 位清 0。此时若把 CW 发给 tvheadend，
+		 * 它会再跑一次 libdvbcsa（日志 cannot decode packets），
+		 * 把已经解好的数据二次破坏（实测输出 0 字节）。
+		 * 不回传后 tvheadend 拿不到 key，而包是 SC=0，按明文直通。
+		 */
 		{
-			dvbapi_net_send(DVBAPI_ECM_INFO, demux[i].socket_fd, er->msgid, i, 0, NULL, client, er, demux[i].client_proto_version);
+			int local_hw = dvbapi_listenport_active &&
+				cfg.dvbapi_boxtype != BOXTYPE_PC &&
+				cfg.dvbapi_boxtype != BOXTYPE_PC_NODMX;
+
+			/* CW 回传策略（HISTB_CW_MODE）：
+			 *   send（缺省，兼容旧行为）-> 把 CW 发给 CAPMT 客户端
+			 *   keep                  -> 只写本机解扰器，不回传
+			 * 实测两种都能出画面：因为驱动已把 SC 清 0，tvh 按明文直通；
+			 * tvh 即使收到 key，SC=0 时也只用它做"是否需要解扰"的判断。
+			 * 但 keep 更稳：tvh 一旦持有有效 key，遇到 SC!=0 的包会自己再跑
+			 * libdvbcsa（源码 descrambler.c 的 csa_descramble 分支），把已经
+			 * 解好的数据二次破坏。生产建议 keep。 */
+			{
+				const char *hh_mode = getenv("HISTB_CW_MODE");
+				if(hh_mode && !strcmp(hh_mode, "keep"))
+					local_hw = 1;
+			}
+
+			if(!local_hw &&
+			   ((dvbapi_listenport_active || cfg.dvbapi_boxtype == BOXTYPE_PC_NODMX) || ca_soft_csa[i]))
+			{
+				dvbapi_net_send(DVBAPI_ECM_INFO, demux[i].socket_fd, er->msgid, i, 0, NULL, client, er, demux[i].client_proto_version);
+			}
+			else if(local_hw)
+			{
+				cs_log_dbg(D_DVBAPI, "Local patch: CW kept local, not sent to CAPMT client");
+			}
 		}
 
 		if(cfg.dvbapi_ecminfo_file != 0 && cfg.dvbapi_boxtype != BOXTYPE_SAMYGO)
@@ -8606,6 +8799,7 @@ int32_t dvbapi_get_filternum(int32_t demux_id, ECM_REQUEST *er, int32_t type)
 
 uint32_t dvbapi_ca_set_pid(int32_t demux_id, int32_t pid, int32_t stream_id, bool use_des, uint32_t msgid)
 {
+	cs_log("Local: ca_set_pid ENTER demux=%d pid=0x%04X stream=%d", demux_id, pid, stream_id);
 	uint32_t idx;
 	int32_t n;
 

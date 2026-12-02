@@ -1657,9 +1657,9 @@ const struct s_cardreader *cardreaders[] =
 #ifdef CARDREADER_MP35
 	&cardreader_mp35,
 #endif
-#ifdef CARDREADER_PCSC
+#if 0 /* 本机不编 pcsc，用 internal SCI */
 	&cardreader_pcsc,
-#endif
+#endif /* CARDREADER_PCSC */
 #ifdef CARDREADER_SC8IN1
 	&cardreader_sc8in1,
 #endif
