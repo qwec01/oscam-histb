@@ -42,7 +42,12 @@
 #define BOXTYPE_PC         11
 #define BOXTYPE_PC_NODMX   12
 #define BOXTYPE_SAMYGO     13
-#define BOXTYPES           13
+/* 本地：Hi3798CV200 + ADVCA 硬件解扰盒。
+ * 设备层面与 pc-nodmx 完全一致（不开 /dev/dvb 的 ca/demux，只走 listen_port 收 CAPMT），
+ * 额外拥有「本机写 CW」钩子和自己的解扰槽数量（32 组）。
+ * 必须放在末尾：boxdesc[] 的下标就是 oscam.conf 里的取值，插在中间会错位。 */
+#define BOXTYPE_HISTB      14
+#define BOXTYPES           14
 #define DMXMD5HASHSIZE     16 // use MD5()
 
 // we store the results of remove_streampid_from_list()

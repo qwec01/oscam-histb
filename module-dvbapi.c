@@ -380,7 +380,8 @@ struct s_dvbapi_priority *dvbapi_priority;
 struct s_client *dvbapi_client;
 
 const char *boxdesc[] = { "none", "dreambox", "duckbox", "ufs910", "dbox2", "ipbox", "ipbox-pmt",
-							"dm7000", "qboxhd", "coolstream", "neumo", "pc", "pc-nodmx", "samygo" };
+							"dm7000", "qboxhd", "coolstream", "neumo", "pc", "pc-nodmx", "samygo",
+							"histb" };
 
 // when updating devices[BOX_COUNT] make sure to update these index defines
 #define BOX_INDEX_QBOXHD 0
@@ -415,9 +416,26 @@ static LLIST *ll_activestreampids; // list of all enabled streampids on ca devic
 static int32_t assoc_fd[MAX_ASSOC_FD]; // list of all client sockets
 static uint8_t ca_soft_csa[MAX_DEMUX] = {0};
 
+/* 本地：设备层面按 PC 处理的 boxtype 集合。
+ *
+ * histb 盒子在设备路径上与 pc-nodmx 完全一致：
+ *   - 不打开 /dev/dvb/adapterN/ca* 与 demux*（都由 tvheadend 负责）；
+ *   - 只通过 listen_port 收发 CAPMT；
+ *   - CA_SET_PID / CA_SET_DESCR 一律以网络消息发给对端，不在本地做 ioctl。
+ * 差别只有两处，且都单独判断：
+ *   - dvbapi_get_descrambler_info() 给 32 个槽（本机 DMX 只有 32 组密钥）；
+ *   - dvbapi_send_dcw() 的 local_hw 为真（CW 只写本机解扰器，不回传）。
+ * 这样新增 histb 不会改变任何既有 boxtype 的行为。 */
+static int32_t boxtype_is_pc(void)
+{
+	return cfg.dvbapi_boxtype == BOXTYPE_PC ||
+	       cfg.dvbapi_boxtype == BOXTYPE_PC_NODMX ||
+	       cfg.dvbapi_boxtype == BOXTYPE_HISTB;
+}
+
 static uint16_t dvbapi_streampid_device(int32_t demux_id, uint8_t cadevice)
 {
-	if(cfg.dvbapi_boxtype == BOXTYPE_PC || cfg.dvbapi_boxtype == BOXTYPE_PC_NODMX)
+	if(boxtype_is_pc())
 	{
 		return (uint16_t)demux[demux_id].adapter_index * CA_MAX + cadevice;
 	}
@@ -1129,9 +1147,12 @@ static int32_t dvbapi_get_descrambler_info(void)
 	// need to ask one ca device to get the total number of descramblers. In
 	// PC installations, there are no ca devices, so we use a predefined value.
 
-	if(cfg.dvbapi_boxtype == BOXTYPE_PC || cfg.dvbapi_boxtype == BOXTYPE_PC_NODMX)
+	if(boxtype_is_pc())
 	{
-		ca_descramblers_total = INDEX_MAX_NET;
+		/* histb 本机的 DMX 只有 32 组解扰密钥（HISTB_DMX_CA_SLOTS），
+		 * 而 PC 的 INDEX_MAX_NET(64) 是给"对端有 64 个解扰器"的拓扑用的：
+		 * 一旦 OSCam 自己分配出 index >= 32，驱动的 CA_SET_PID 会直接 -EINVAL。 */
+		ca_descramblers_total = (cfg.dvbapi_boxtype == BOXTYPE_HISTB) ? 32 : INDEX_MAX_NET;
 		return 1; // nothing else to do for PCs
 	}
 
@@ -1194,7 +1215,7 @@ static int32_t dvbapi_detect_api(void)
 	cs_log("Detected Coolstream API");
 	return 1;
 #else
-	if(cfg.dvbapi_boxtype == BOXTYPE_PC_NODMX || cfg.dvbapi_boxtype == BOXTYPE_PC)
+	if(boxtype_is_pc())
 	{
 		selected_api = DVBAPI_3;
 		selected_box = BOX_INDEX_DREAMBOX_DVBAPI3;
@@ -2355,7 +2376,7 @@ uint32_t dvbapi_get_desc_index(int32_t demux_id, int32_t pid, int32_t stream_id)
 			}
 
 			if(demux[i].ca_mask != demux[demux_id].ca_mask
-				&& (!(cfg.dvbapi_boxtype == BOXTYPE_PC || cfg.dvbapi_boxtype == BOXTYPE_PC_NODMX)))
+				&& (!(boxtype_is_pc())))
 			{
 				continue; // skip demuxer using other ca device
 			}
@@ -2417,10 +2438,11 @@ void dvbapi_set_pid(int32_t demux_id, int32_t num, uint32_t idx, bool enable, bo
 	 */
 	if(demux[demux_id].pidindex == -1 && enable)
 	{
-		int local_hw = dvbapi_listenport_active &&
-			cfg.dvbapi_boxtype != BOXTYPE_PC &&
-			cfg.dvbapi_boxtype != BOXTYPE_PC_NODMX;
-		if(!local_hw)
+		int local_hw = dvbapi_listenport_active && !boxtype_is_pc();
+		/* histb 例外：PID→槽的绑定全部由 histb_bind_pids() 直接走驱动 ioctl 完成
+		 * （请求 index 再由驱动分配硬件槽）。这里必须和 pc-nodmx 一样提前返回，
+		 * 否则 OSCam 会用自己的 index 再配一遍 CA_SET_PID，把槽冲掉。 */
+		if(!local_hw || cfg.dvbapi_boxtype == BOXTYPE_HISTB)
 		{
 			/* Local: pidindex -1 bypass for hw mode */
 			return; // no current pid on enable? --> exit
@@ -2513,7 +2535,7 @@ void dvbapi_set_pid(int32_t demux_id, int32_t num, uint32_t idx, bool enable, bo
 								ca_pid2.index |= 0x100; // flag DES algo through pid index
 							}
 #endif
-							if(cfg.dvbapi_boxtype == BOXTYPE_PC || cfg.dvbapi_boxtype == BOXTYPE_PC_NODMX)
+							if(boxtype_is_pc())
 							{
 								dvbapi_net_send(DVBAPI_CA_SET_PID, demux[demux_id].socket_fd,
 										msgid,
@@ -4273,6 +4295,7 @@ static void dvbapi_parse_pmt_info(int32_t demux_id, const uint8_t *buffer, uint1
 	 * 加扰位不为 0 会直接丢包，看起来就是"卡住不出流"。
 	 * 若此刻 ENOSPC（该 adapter 正被 all-pid/软件 feed 占用，例如 epggrab
 	 * 全 PID 扫描），dvbapi_send_dcw() 每次 ECM 还会重绑，不会漏。 */
+	if(cfg.dvbapi_boxtype == BOXTYPE_HISTB)
 	{
 		int32_t hh_ad = demux[demux_id].adapter_index & 0x1F;
 		int32_t hh_want = hh_slot_for_adapter(demux[demux_id].adapter_index);
@@ -4384,8 +4407,8 @@ static void get_demux_parameters(const uint8_t *buffer, demux_parameters_t *para
 
 			case DEMUX_CA_MASK_ADAPTER:
 			{
-				if(descriptor_length == 0x02 && (cfg.dvbapi_boxtype == BOXTYPE_PC ||
-					cfg.dvbapi_boxtype == BOXTYPE_PC_NODMX || cfg.dvbapi_boxtype == BOXTYPE_SAMYGO))
+				if(descriptor_length == 0x02 && (boxtype_is_pc() ||
+					cfg.dvbapi_boxtype == BOXTYPE_SAMYGO))
 				{
 					parameters->demux_index = buffer[pos + 2]; // Usually 0, but not always
 					parameters->adapter_index = buffer[pos + 3]; // Can be 0, 1, 2, ...
@@ -4832,6 +4855,7 @@ static void dvbapi_parse_pmt(int32_t demux_id, const uint8_t *buffer, uint16_t l
 	 * 之后 program_channel() 建通道时会自动带上 DESCRAMBLE + 清 CHAN_CW_TAB。
 	 * 若此刻返回 ENOSPC（该 input 处于 all-pid / 软件 feed 状态，例如 tvh
 	 * 正在 epggrab 全 PID 扫描），dvbapi_send_dcw() 每次 ECM 还会重绑，不会漏。 */
+	if(cfg.dvbapi_boxtype == BOXTYPE_HISTB)
 	{
 		int32_t hh_ad = demux[demux_id].adapter_index & 0x1F;
 		int32_t hh_want = hh_slot_for_adapter(demux[demux_id].adapter_index);
@@ -5366,7 +5390,7 @@ void event_handler(int32_t UNUSED(signal))
 	}
 
 	SAFE_MUTEX_LOCK(&event_handler_lock);
-	if(cfg.dvbapi_boxtype == BOXTYPE_PC || cfg.dvbapi_boxtype == BOXTYPE_PC_NODMX || cfg.dvbapi_boxtype == BOXTYPE_SAMYGO)
+	if(boxtype_is_pc() || cfg.dvbapi_boxtype == BOXTYPE_SAMYGO)
 	{
 		pausecam = 0;
 	}
@@ -6678,7 +6702,10 @@ static void *dvbapi_main_local(void *cli)
 		free(mbuf);
 		return NULL;
 	}
-	dvbapi_histb_init();
+	/* 本地：只有 histb 盒子才初始化 ADVCA 钩子。
+	 * 其他 boxtype 一律不碰 /dev/cv200ca，也不抢占 ca 别名。 */
+	if(cfg.dvbapi_boxtype == BOXTYPE_HISTB)
+		dvbapi_histb_init();
 	// detect box type first and then get descrambler info
 	dvbapi_get_descrambler_info();
 
@@ -7436,7 +7463,7 @@ void dvbapi_write_cw(int32_t demux_id, int32_t pid, int32_t stream_id, uint8_t *
 						ca_descr_mode.algo = algo;
 						ca_descr_mode.cipher_mode = cipher_mode;
 
-						if((cfg.dvbapi_boxtype == BOXTYPE_PC || cfg.dvbapi_boxtype == BOXTYPE_PC_NODMX) || ca_soft_csa[demux_id])
+						if((boxtype_is_pc()) || ca_soft_csa[demux_id])
 						{
 							dvbapi_net_send(DVBAPI_CA_SET_DESCR_MODE, demux[demux_id].socket_fd, msgid, demux_id, -1 /*unused*/,
 									(uint8_t *) &ca_descr_mode, NULL, NULL, demux[demux_id].client_proto_version);
@@ -7465,7 +7492,7 @@ void dvbapi_write_cw(int32_t demux_id, int32_t pid, int32_t stream_id, uint8_t *
 						ca_descr_data.data = iv;
 						ca_descr_data.length = iv_length;
 
-						if((cfg.dvbapi_boxtype == BOXTYPE_PC || cfg.dvbapi_boxtype == BOXTYPE_PC_NODMX) || ca_soft_csa[demux_id])
+						if((boxtype_is_pc()) || ca_soft_csa[demux_id])
 						{
 							dvbapi_net_send(DVBAPI_CA_SET_DESCR_DATA, demux[demux_id].socket_fd, msgid, demux_id, -1 /*unused*/,
 									(uint8_t *) &ca_descr_data, NULL, NULL, demux[demux_id].client_proto_version);
@@ -7485,7 +7512,7 @@ void dvbapi_write_cw(int32_t demux_id, int32_t pid, int32_t stream_id, uint8_t *
 						ca_descr_data.length = cw_length;
 						ca_descr_data.parity = n;
 
-						if((cfg.dvbapi_boxtype == BOXTYPE_PC || cfg.dvbapi_boxtype == BOXTYPE_PC_NODMX) || ca_soft_csa[demux_id])
+						if((boxtype_is_pc()) || ca_soft_csa[demux_id])
 						{
 							dvbapi_net_send(DVBAPI_CA_SET_DESCR_DATA, demux[demux_id].socket_fd, msgid, demux_id, -1 /*unused*/,
 									(uint8_t *) &ca_descr_data, NULL, NULL, demux[demux_id].client_proto_version);
@@ -7501,7 +7528,7 @@ void dvbapi_write_cw(int32_t demux_id, int32_t pid, int32_t stream_id, uint8_t *
 					else // Send 8 byte CW for DVB-CSA or DES
 #endif
 					{
-						if ((cfg.dvbapi_boxtype == BOXTYPE_PC || cfg.dvbapi_boxtype == BOXTYPE_PC_NODMX) || ca_soft_csa[demux_id])
+						if ((boxtype_is_pc()) || ca_soft_csa[demux_id])
 						{
 							dvbapi_net_send(DVBAPI_CA_SET_DESCR, demux[demux_id].socket_fd, msgid, demux_id, -1 /*unused*/,
 									(uint8_t *) &ca_descr, NULL, NULL, demux[demux_id].client_proto_version);
@@ -7595,7 +7622,8 @@ void dvbapi_send_dcw(struct s_client *client, ECM_REQUEST *er)
 		/* 本地改动：按「这个 CW 属于哪一路」写进对应解扰槽。
 		 * 槽号用 vpid 反查 PID_CTRL[6:2]（跟随驱动的实际分配），
 		 * 每个 adapter / 每个频点各用各的槽，跨频点互不覆盖。 */
-		if(er->rc == 0 && er->cw[0] + er->cw[1] + er->cw[2] + er->cw[3] +
+		if(cfg.dvbapi_boxtype == BOXTYPE_HISTB &&
+		   er->rc == 0 && er->cw[0] + er->cw[1] + er->cw[2] + er->cw[3] +
 		   er->cw[4] + er->cw[5] + er->cw[6] + er->cw[7] +
 		   er->cw[8] + er->cw[9] + er->cw[10] + er->cw[11] +
 		   er->cw[12] + er->cw[13] + er->cw[14] + er->cw[15] != 0)
