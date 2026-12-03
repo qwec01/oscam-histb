@@ -17,27 +17,21 @@ extern int histb_slot_for_pid_on(uint32_t pid, int port);
 extern int histb_bind_pids(int adapter, const uint16_t *pids, int n, int index);
 extern void histb_stash_cw(uint16_t caid, uint32_t prid, uint16_t pid, const uint8_t *cw);
 extern int histb_take_cw(uint16_t caid, uint32_t prid, uint16_t pid, uint8_t *out);
-/* 本地改动：槽位偏好。
- *   HISTB_SLOT=auto -> 每个 adapter 用自己的号（跨频点各占一组）
- *   HISTB_SLOT=N    -> 固定第 N 组（缺省 0）
- * 只读一次环境变量，改槽不用重编。 */
-static int32_t hh_slot_pref(void)
-{
-	static int32_t v = -999;
-	if(v == -999)
-	{
-		const char *e = getenv("HISTB_SLOT");
-		v = (e && !strcmp(e, "auto")) ? -1 : (e ? atoi(e) : 0);
-	}
-	return v;
-}
-
-/* 按偏好算出该 adapter 要用的槽请求值 */
-static int32_t hh_slot_for_adapter(int adapter)
-{
-	int32_t p = hh_slot_pref();
-	return (p < 0) ? (adapter & 0x1F) : p;
-}
+/* 本地改动：HISTB 向驱动请求的槽号恒为 0。
+ *
+ * 为什么不按 adapter 取号：驱动的解扰槽是「全板共享」的，分配用
+ * find_first_zero_bit，谁先绑谁拿小号。dvbapi_histb_init() 已按
+ * port0..3 的顺序各预占一组（见 module-dvbapi-histb.c hh_prealloc），
+ * 使「硬件槽号 == port」。所以每个 adapter 都请求 index 0，落到
+ * 自己已占的那个槽：port0→槽0  port1→槽1  port2→槽2  port3→槽3。
+ *
+ * 真实硬件槽号一律以 histb_bind_pids() 反查 PID_CTRL 为准，
+ * 请求值只决定"用哪个已占的槽"，不参与写 CW 的寻址。
+ *
+ * 旧版这里有个 HISTB_SLOT 环境变量（auto / 固定号），已删除：
+ * auto 会让 adapter1 去请求 index 1，驱动新分配出槽 4..7，
+ * 上面那套 port==slot 的预占当场作废。 */
+#define HH_SLOT_INDEX 0
 #include "module-stat.h"
 #include "module-streamrelay.h"
 #include "oscam-chk.h"
@@ -4298,7 +4292,7 @@ static void dvbapi_parse_pmt_info(int32_t demux_id, const uint8_t *buffer, uint1
 	if(cfg.dvbapi_boxtype == BOXTYPE_HISTB)
 	{
 		int32_t hh_ad = demux[demux_id].adapter_index & 0x1F;
-		int32_t hh_want = hh_slot_for_adapter(demux[demux_id].adapter_index);
+		int32_t hh_want = HH_SLOT_INDEX;
 		int32_t hh_got = histb_bind_pids(demux[demux_id].adapter_index,
 						demux[demux_id].STREAMpids,
 						demux[demux_id].STREAMpidcount, hh_want);
@@ -4858,7 +4852,7 @@ static void dvbapi_parse_pmt(int32_t demux_id, const uint8_t *buffer, uint16_t l
 	if(cfg.dvbapi_boxtype == BOXTYPE_HISTB)
 	{
 		int32_t hh_ad = demux[demux_id].adapter_index & 0x1F;
-		int32_t hh_want = hh_slot_for_adapter(demux[demux_id].adapter_index);
+		int32_t hh_want = HH_SLOT_INDEX;
 		int32_t hh_got = histb_bind_pids(demux[demux_id].adapter_index,
 						demux[demux_id].STREAMpids,
 						demux[demux_id].STREAMpidcount, hh_want);
@@ -7628,18 +7622,13 @@ void dvbapi_send_dcw(struct s_client *client, ECM_REQUEST *er)
 		   er->cw[8] + er->cw[9] + er->cw[10] + er->cw[11] +
 		   er->cw[12] + er->cw[13] + er->cw[14] + er->cw[15] != 0)
 		{
-			/* 槽号 = adapter_index：一个 adapter 锁一个频点，
-			 * 每个频点独占一个槽，跨频点互不覆盖。
-			 * 先让 OSCam 自己把 PID_CTRL 指到该槽（不依赖驱动分配），
-			 * 再写 CW —— 顺序反了就会写进空槽。 */
-			/* 槽号来源：
-			 *   HISTB_SLOT=auto  -> 用 adapter_index（跨频点各占一组）
-			 *   HISTB_SLOT=N     -> 固定第 N 组（缺省 0）
-			 * 环境变量读取一次即缓存，改槽只需重启不用重编。 */
+			/* 槽号来源：HH_SLOT_INDEX（恒 0，落到本 port 已预占的槽）。
+			 * 写 CW 用的是 histb_bind_pids() 反查出来的真实硬件槽号，
+			 * 不是这个请求值。 */
 			int32_t hh_slot = -1;
 			/* 交给驱动分配并绑定：驱动会同步 ca_pid_slot[]、清 CHAN_CW_TAB、
 			 * 并在之后重编程通道时保住 DESCRAMBLE。返回实际硬件槽号。 */
-			int32_t hh_want = hh_slot_for_adapter(demux[i].adapter_index);
+			int32_t hh_want = HH_SLOT_INDEX;
 			int32_t hh_hit = histb_bind_pids(demux[i].adapter_index,
 							demux[i].STREAMpids,
 							demux[i].STREAMpidcount, hh_want);
@@ -7669,8 +7658,8 @@ void dvbapi_send_dcw(struct s_client *client, ECM_REQUEST *er)
 						fclose(hf);
 					}
 				}
-				cs_log("HH: demux%d adapter%d slot=%d pid绑定=%d/%d CW=%02X%02X%02X%02X%02X%02X%02X%02X",
-					i, demux[i].adapter_index, hh_slot, hh_hit,
+				cs_log("HH: demux%d adapter%d slot=%d PIDs=%d CW=%02X%02X%02X%02X%02X%02X%02X%02X",
+					i, demux[i].adapter_index, hh_slot,
 					demux[i].STREAMpidcount,
 					hh_cw[0], hh_cw[1], hh_cw[2], hh_cw[3],
 					hh_cw[4], hh_cw[5], hh_cw[6], hh_cw[7]);
@@ -8120,23 +8109,13 @@ void dvbapi_send_dcw(struct s_client *client, ECM_REQUEST *er)
 		 * 不回传后 tvheadend 拿不到 key，而包是 SC=0，按明文直通。
 		 */
 		{
+			/* local_hw 为真 = 本机有硬件解扰器，CW 只写硬件、不回传。
+			 * HISTB（boxtype 14）在本表达式里天然为真：它既不是 PC 也不是
+			 * PC_NODMX，而 listen_port 已配。旧版用 HISTB_CW_MODE 环境变量
+			 * 手工把它掰成 keep，已删除 —— 本机硬件解扰就永不应该回传。 */
 			int local_hw = dvbapi_listenport_active &&
 				cfg.dvbapi_boxtype != BOXTYPE_PC &&
 				cfg.dvbapi_boxtype != BOXTYPE_PC_NODMX;
-
-			/* CW 回传策略（HISTB_CW_MODE）：
-			 *   send（缺省，兼容旧行为）-> 把 CW 发给 CAPMT 客户端
-			 *   keep                  -> 只写本机解扰器，不回传
-			 * 实测两种都能出画面：因为驱动已把 SC 清 0，tvh 按明文直通；
-			 * tvh 即使收到 key，SC=0 时也只用它做"是否需要解扰"的判断。
-			 * 但 keep 更稳：tvh 一旦持有有效 key，遇到 SC!=0 的包会自己再跑
-			 * libdvbcsa（源码 descrambler.c 的 csa_descramble 分支），把已经
-			 * 解好的数据二次破坏。生产建议 keep。 */
-			{
-				const char *hh_mode = getenv("HISTB_CW_MODE");
-				if(hh_mode && !strcmp(hh_mode, "keep"))
-					local_hw = 1;
-			}
 
 			if(!local_hw &&
 			   ((dvbapi_listenport_active || cfg.dvbapi_boxtype == BOXTYPE_PC_NODMX) || ca_soft_csa[i]))
