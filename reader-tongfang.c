@@ -450,7 +450,7 @@ static int32_t tongfang_card_init(struct s_reader *reader, ATR *newatr)
 			char *tx = NULL;
 			if (cs_malloc(&tx, 39 * 3 + 1))
 			{
-				rdr_log(reader, "HHSK send: %s",
+				rdr_log(reader, "histb SK send: %s",
 					cs_hexdump(1, get_sessionkey_cmdv4, 39, tx, 39 * 3 + 1));
 				NULLFREE(tx);
 			}
@@ -476,7 +476,7 @@ static int32_t tongfang_card_init(struct s_reader *reader, ATR *newatr)
 			char *rx = NULL;
 			if (cs_malloc(&rx, 40 * 3 + 1))
 			{
-				rdr_log(reader, "HHSK recv len=%d: %s", readsize,
+				rdr_log(reader, "histb SK recv len=%d: %s", readsize,
 					cs_hexdump(1, data, readsize > 40 ? 40 : readsize, rx, 40 * 3 + 1));
 				NULLFREE(rx);
 			}
@@ -486,14 +486,6 @@ static int32_t tongfang_card_init(struct s_reader *reader, ATR *newatr)
 		{
 			rdr_log(reader, "sessionkey: %s", cs_hexdump(1, reader->tongfang4_sessionKey, 16, tmp, 49));
 			NULLFREE(tmp);
-		}
-		{
-			FILE *sf = fopen("/tmp/hhsk.bin", "wb");
-			if (sf)
-			{
-				fwrite(reader->tongfang4_sessionKey, 1, 16, sf);
-				fclose(sf);
-			}
 		}
 		if(histb_load_session_key(reader->tongfang4_sessionKey) == -1)
 		{
@@ -728,47 +720,26 @@ static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, s
 		if(data_len > 0 && cs_malloc(&dbg, 301))
 		{
 			int32_t dn = data_len > 100 ? 100 : data_len;
-			rdr_log(reader, "ECM resp len=%d: %s", data_len,
+			rdr_log_dbg(reader, D_READER, "ECM resp len=%d: %s", data_len,
 				cs_hexdump(1, data, dn, dbg, 301));
 			NULLFREE(dbg);
-		}
-		{
-			uint8_t kk[16], a[8], b[8], c[8], d[8];
-			memcpy(kk, reader->tongfang4_sessionKey + 8, 8);
-			memcpy(kk + 8, reader->tongfang4_sessionKey, 8);
-			memcpy(a, data + 46, 8); des_ecb3_decrypt(a, reader->tongfang4_sessionKey);
-			memcpy(b, data + 46, 8); des_ecb3_decrypt(b, kk);
-			memcpy(c, data + 46, 8); des_ecb3_encrypt(c, reader->tongfang4_sessionKey);
-			memcpy(d, data + 54, 8); des_ecb3_decrypt(d, reader->tongfang4_sessionKey);
-			if(cs_malloc(&dbg, 201))
-			{
-				rdr_log(reader, "DEC[46]asis=%s swap=%s enc=%s  DEC[54]=%s",
-					cs_hexdump(1, a, 8, dbg, 201),
-					cs_hexdump(1, b, 8, dbg, 201),
-					cs_hexdump(1, c, 8, dbg, 201),
-					cs_hexdump(1, d, 8, dbg, 201));
-				NULLFREE(dbg);
-			}
 		}
 	}
 
 	// 根据 ECM 类型提取控制字 (奇偶密钥处理方式不同)
 	if(cas_version == 4)
 	{
-		if(!(er->ecm[0] & 0x01))
+		if(!(er->ecm[0] & 0x01))	//odd 奇
 		{
 			/* tid=0x80 = EVEN：前半是当前 even，后半是下一份 odd */
 			memcpy(ea->cw, data + 46, 16);
 			histb_stash_cw(er->caid, er->prid, er->pid, ea->cw);
-			rdr_log(reader, "HHCW even分支 d46=%02X%02X%02X%02X%02X%02X%02X%02X cw=%02X%02X%02X%02X%02X%02X%02X%02X",
-				data[46],data[47],data[48],data[49],data[50],data[51],data[52],data[53],
-				ea->cw[0],ea->cw[1],ea->cw[2],ea->cw[3],ea->cw[4],ea->cw[5],ea->cw[6],ea->cw[7]);
 			/* 本地改动：CW 不在这里写硬件。
 			 * reader 只拿到 ECM，不知道它属于哪个 adapter（哪个频点），
 			 * 写死槽号会让多频点互相覆盖。改为回传 CW，
-			 * 由 module-dvbapi.c: dvbapi_send_dcw() 按 adapter 反查槽后统一写。 */
+			 * 由 module-dvbapi.c: dvbapi_send_dcw() 按 adapter 写对应组。 */
 		}
-		else
+		else	//even 偶
 		{
 			/* tid=0x81 = ODD：前半是当前 odd，后半是下一份 even */
 			/* tid=0x81 = ODD：data+46 是当前 odd，data+54 是下一份 even。
@@ -777,10 +748,7 @@ static int32_t tongfang_do_ecm(struct s_reader *reader, const ECM_REQUEST *er, s
 			memcpy(ea->cw + 8, data + 46, 8);	/* odd  -> 后半 */
 			memcpy(ea->cw, data + 54, 8);		/* even -> 前半 */
 			histb_stash_cw(er->caid, er->prid, er->pid, ea->cw);
-			rdr_log(reader, "HHCW odd分支 d46=%02X%02X%02X%02X d54=%02X%02X%02X%02X cw=%02X%02X%02X%02X%02X%02X%02X%02X",
-				data[46],data[47],data[48],data[49],data[54],data[55],data[56],data[57],
-				ea->cw[0],ea->cw[1],ea->cw[2],ea->cw[3],ea->cw[4],ea->cw[5],ea->cw[6],ea->cw[7]);
-			/* 本地改动：同上，交给 dvbapi_send_dcw() 决定槽号。 */
+			/* 本地改动：同上，交给 dvbapi_send_dcw() 写对应组。 */
 		}
 	}
 	else if (cas_version == 3)

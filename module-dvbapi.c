@@ -12,26 +12,20 @@
 #include "module-dvbapi-stapi.h"
 #include "module-dvbapi-chancache.h"
 extern void dvbapi_histb_init(void); 
-extern int histb_write_cw_slot(int slot, int parity, uint8_t *cw);
-extern int histb_slot_for_pid_on(uint32_t pid, int port);
+extern int histb_write_cw(int adapter, int index, int parity, const uint8_t *cw);
 extern int histb_bind_pids(int adapter, const uint16_t *pids, int n, int index);
 extern void histb_stash_cw(uint16_t caid, uint32_t prid, uint16_t pid, const uint8_t *cw);
 extern int histb_take_cw(uint16_t caid, uint32_t prid, uint16_t pid, uint8_t *out);
-/* 本地改动：HISTB 向驱动请求的槽号恒为 0。
+/* 本地改动：HISTB 的解扰组号直接用 adapter 号。
  *
- * 为什么不按 adapter 取号：驱动的解扰槽是「全板共享」的，分配用
- * find_first_zero_bit，谁先绑谁拿小号。dvbapi_histb_init() 已按
- * port0..3 的顺序各预占一组（见 module-dvbapi-histb.c hh_prealloc），
- * 使「硬件槽号 == port」。所以每个 adapter 都请求 index 0，落到
- * 自己已占的那个槽：port0→槽0  port1→槽1  port2→槽2  port3→槽3。
+ * 驱动已改成"index 空闲时 index 就是槽号"（histb_dmx_alloc_ca_slot_locked），
+ * 所以按 adapter 号请求 index，就能稳定拿到同号槽：
+ *   port0→组0  port1→组1  port2→组2  port3→组3
+ * 这块 DMX 的 port0 只认 0 号组，port==组 是硬性要求，不能靠"先绑谁先拿号"。
  *
- * 真实硬件槽号一律以 histb_bind_pids() 反查 PID_CTRL 为准，
- * 请求值只决定"用哪个已占的槽"，不参与写 CW 的寻址。
- *
- * 旧版这里有个 HISTB_SLOT 环境变量（auto / 固定号），已删除：
- * auto 会让 adapter1 去请求 index 1，驱动新分配出槽 4..7，
- * 上面那套 port==slot 的预占当场作废。 */
-#define HH_SLOT_INDEX 0
+ * 真实槽号仍以 CA_SET_PID 的返回值为准（槽被别人占走时驱动会退回空槽），
+ * 写 CW 用返回值，不用这个 index。 */
+#define HISTB_CA_INDEX(adapter) ((adapter) & 0x1F)
 #include "module-stat.h"
 #include "module-streamrelay.h"
 #include "oscam-chk.h"
@@ -1041,7 +1035,7 @@ int32_t dvbapi_set_filter(int32_t demux_id, int32_t api, uint16_t pid, uint16_t 
 								NULL,
 								NULL,
 								demux[demux_id].client_proto_version);
-					cs_log("HHDBG: SET_FILTER demux=%d adapter=%d pid=%04X sock=%d proto=%d ret=%d",
+					cs_log("histb-dbg: SET_FILTER demux=%d adapter=%d pid=%04X sock=%d proto=%d ret=%d",
 						demux_id, demux[demux_id].adapter_index, pid,
 						demux[demux_id].socket_fd,
 						demux[demux_id].client_proto_version, ret);
@@ -4291,14 +4285,13 @@ static void dvbapi_parse_pmt_info(int32_t demux_id, const uint8_t *buffer, uint1
 	 * 全 PID 扫描），dvbapi_send_dcw() 每次 ECM 还会重绑，不会漏。 */
 	if(cfg.dvbapi_boxtype == BOXTYPE_HISTB)
 	{
-		int32_t hh_ad = demux[demux_id].adapter_index & 0x1F;
-		int32_t hh_want = HH_SLOT_INDEX;
-		int32_t hh_got = histb_bind_pids(demux[demux_id].adapter_index,
+		int32_t histb_ad = demux[demux_id].adapter_index & 0x1F;
+		int32_t histb_want = HISTB_CA_INDEX(demux[demux_id].adapter_index);
+		int32_t histb_got = histb_bind_pids(demux[demux_id].adapter_index,
 						demux[demux_id].STREAMpids,
-						demux[demux_id].STREAMpidcount, hh_want);
-		cs_log("HH: CAPMT 预绑 adapter%d %d 个 PID 请求槽%d -> %s",
-			hh_ad, demux[demux_id].STREAMpidcount, hh_want,
-			hh_got >= 0 ? "OK" : "失败(等ECM重绑)");
+						demux[demux_id].STREAMpidcount, histb_want);
+		cs_log("histb: CAPMT 预绑 adapter%d %d 个 PID index%d -> 槽%d",
+			histb_ad, demux[demux_id].STREAMpidcount, histb_want, histb_got);
 	}
 
 	// Various retarded boxes misuse the "ca_pmt_cmd_id" value,
@@ -4361,11 +4354,11 @@ typedef struct demux_parameters
 
 static void get_demux_parameters(const uint8_t *buffer, demux_parameters_t *parameters)
 {
-	char *hhdbg = NULL;
-	if (cs_malloc(&hhdbg, 3 * 48 + 1))
+	char *histb_dbg = NULL;
+	if (cs_malloc(&histb_dbg, 3 * 48 + 1))
 	{
-		cs_log("HHDBG: CAPMT raw[48]=%s", cs_hexdump(1, buffer, 48, hhdbg, 145));
-		NULLFREE(hhdbg);
+		cs_log("histb-dbg: CAPMT raw[48]=%s", cs_hexdump(1, buffer, 48, histb_dbg, 145));
+		NULLFREE(histb_dbg);
 	}
 	parameters->ca_mask = 1;
 	parameters->demux_index = 0;
@@ -4851,14 +4844,13 @@ static void dvbapi_parse_pmt(int32_t demux_id, const uint8_t *buffer, uint16_t l
 	 * 正在 epggrab 全 PID 扫描），dvbapi_send_dcw() 每次 ECM 还会重绑，不会漏。 */
 	if(cfg.dvbapi_boxtype == BOXTYPE_HISTB)
 	{
-		int32_t hh_ad = demux[demux_id].adapter_index & 0x1F;
-		int32_t hh_want = HH_SLOT_INDEX;
-		int32_t hh_got = histb_bind_pids(demux[demux_id].adapter_index,
+		int32_t histb_ad = demux[demux_id].adapter_index & 0x1F;
+		int32_t histb_want = HISTB_CA_INDEX(demux[demux_id].adapter_index);
+		int32_t histb_got = histb_bind_pids(demux[demux_id].adapter_index,
 						demux[demux_id].STREAMpids,
-						demux[demux_id].STREAMpidcount, hh_want);
-		cs_log("HH: PMT 解析完成 adapter%d 预绑 %d 个 PID -> 槽%s",
-			hh_ad, demux[demux_id].STREAMpidcount,
-			hh_got >= 0 ? "OK" : "失败(等 ECM 时重绑)");
+						demux[demux_id].STREAMpidcount, histb_want);
+		cs_log("histb: PMT 解析完成 adapter%d 预绑 %d 个 PID index%d -> 槽%d",
+			histb_ad, demux[demux_id].STREAMpidcount, histb_want, histb_got);
 	}
 }
 
@@ -7622,47 +7614,36 @@ void dvbapi_send_dcw(struct s_client *client, ECM_REQUEST *er)
 		   er->cw[8] + er->cw[9] + er->cw[10] + er->cw[11] +
 		   er->cw[12] + er->cw[13] + er->cw[14] + er->cw[15] != 0)
 		{
-			/* 槽号来源：HH_SLOT_INDEX（恒 0，落到本 port 已预占的槽）。
-			 * 写 CW 用的是 histb_bind_pids() 反查出来的真实硬件槽号，
-			 * 不是这个请求值。 */
-			int32_t hh_slot = -1;
-			/* 交给驱动分配并绑定：驱动会同步 ca_pid_slot[]、清 CHAN_CW_TAB、
-			 * 并在之后重编程通道时保住 DESCRAMBLE。返回实际硬件槽号。 */
-			int32_t hh_want = HH_SLOT_INDEX;
-			int32_t hh_hit = histb_bind_pids(demux[i].adapter_index,
+			/* index 用 adapter 号（驱动 slot=index，保证 port==组）。
+			 * 绑定成功后驱动直接返回硬件槽号，不再需要读寄存器反查；
+			 * 也正因为如此，这里不会再有"槽号未知"的情况 ——
+			 * 槽号在通道建出来之前就已经确定。 */
+			int32_t histb_ad = demux[i].adapter_index;
+			int32_t histb_want = HISTB_CA_INDEX(histb_ad);
+			int32_t histb_slot = histb_bind_pids(histb_ad,
 							demux[i].STREAMpids,
-							demux[i].STREAMpidcount, hh_want);
-			hh_slot = hh_hit;
-			uint8_t hh_cw[16];
-			int hh_have = histb_take_cw(er->caid, er->prid, er->pid, hh_cw);
-			if(hh_have && hh_slot < 0)
+							demux[i].STREAMpidcount, histb_want);
+			uint8_t histb_cw[16];
+			int histb_have = histb_take_cw(er->caid, er->prid, er->pid, histb_cw);
+			if(histb_have && histb_slot < 0)
 			{
-				/* 反查不到真实槽号（通道还没建出来）。
-				 * 绝对不能拿请求的 index 顶替：驱动给的是全局第一个空槽，
-				 * 实测 请求槽0 -> 实际槽1/2/3，写错就冲掉别路的密钥。
-				 * 丢弃这一份 CW，下一次 ECM（约 2 s 后）通道已就绪再写。 */
-				cs_log("HH: adapter%d 槽号未知，跳过本次写 CW（等下次 ECM）",
-					demux[i].adapter_index);
+				/* 绑不上（通常是该 adapter 正处于 all-pid 扫描，驱动返
+				 * -ENOSPC）。绝不能拿请求的 index 顶替槽号去写：index 只
+				 * 是"想用哪个组"，实际落到哪只有驱动知道。
+				 * 丢掉这一份 CW，下一次 ECM（约 2 s 后）再试。 */
+				cs_log("histb: adapter%d 绑定失败，跳过本次写 CW（等下次 ECM）", histb_ad);
 			}
-			else if(hh_have)
+			else if(histb_have)
 			{
-				histb_write_cw_slot(hh_slot, 0, hh_cw);
-				histb_write_cw_slot(hh_slot, 1, hh_cw + 8);
-				/* 调试：把算好的 16B CW 落盘，供外部看门狗复写硬件，
-				 * 用于区分「CW 内容错」和「写进去又被覆盖」。 */
-				{
-					FILE *hf = fopen("/tmp/hhcw.bin", "wb");
-					if(hf)
-					{
-						fwrite(hh_cw, 1, 16, hf);
-						fclose(hf);
-					}
-				}
-				cs_log("HH: demux%d adapter%d slot=%d PIDs=%d CW=%02X%02X%02X%02X%02X%02X%02X%02X",
-					i, demux[i].adapter_index, hh_slot,
+				/* 奇偶分开写各自的槽：两个槽写同一份 CW 会让每个切换点
+				 * 出现约 400 ms 全空。 */
+				histb_write_cw(histb_ad, histb_want, 0, histb_cw);
+				histb_write_cw(histb_ad, histb_want, 1, histb_cw + 8);
+				cs_log("histb: demux%d adapter%d slot=%d PIDs=%d CW=%02X%02X%02X%02X%02X%02X%02X%02X",
+					i, histb_ad, histb_slot,
 					demux[i].STREAMpidcount,
-					hh_cw[0], hh_cw[1], hh_cw[2], hh_cw[3],
-					hh_cw[4], hh_cw[5], hh_cw[6], hh_cw[7]);
+					histb_cw[0], histb_cw[1], histb_cw[2], histb_cw[3],
+					histb_cw[4], histb_cw[5], histb_cw[6], histb_cw[7]);
 			}
 		}
 
@@ -8102,7 +8083,7 @@ void dvbapi_send_dcw(struct s_client *client, ECM_REQUEST *er)
 
 		/*
 		 * 本地改动：本机硬件解扰时不再把 CW 回传给 CAPMT 客户端。
-		 * CW 已由 reader-tongfang.c -> histb_write_cw_slot() 写进解扰器，
+		 * CW 已由 reader-tongfang.c -> histb_write_cw() 写进解扰器，
 		 * 驱动再把 TS 头的 SC 位清 0。此时若把 CW 发给 tvheadend，
 		 * 它会再跑一次 libdvbcsa（日志 cannot decode packets），
 		 * 把已经解好的数据二次破坏（实测输出 0 字节）。
