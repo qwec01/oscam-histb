@@ -109,9 +109,10 @@ int histb_load_session_key(uint8_t *sk)
 	}
 
 	cs_log("histb: 会话密钥已装入密钥梯");
-	/* 驱动 cmd1 在装 SK 的同时把 CW_SECURE_FLAG 写满 0xFFFFFFFF、
-	 * 打开 KL_SEC_EN，所以 OSCam 这边不再单独置位。 */
-	cs_log("histb: CW_SECURE_FLAG 由驱动随 SK 统一置 0xFFFFFFFF (handled=1)");
+	/* EL3 的 cmd1 在两次 MISC 传输之后才把 CW_SECURE_FLAG 写满
+	 * 0xFFFFFFFF 并打开 KL_SEC_EN，读回值由驱动打印到 dmesg；
+	 * OSCam 这边不碰任何安全寄存器。 */
+	cs_log("histb: CW_SECURE_FLAG 由 EL3 随 SK 统一置 0xFFFFFFFF");
 	return 0;
 }
 
